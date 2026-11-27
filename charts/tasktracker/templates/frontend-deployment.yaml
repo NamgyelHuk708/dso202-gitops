@@ -5,6 +5,11 @@ metadata:
   name: {{ include "tasktracker.frontendName" . }}
   labels:
     {{- include "tasktracker.labels" (dict "ctx" . "component" "frontend") | nindent 4 }}
+  annotations:
+    # Wave 2 (contract C5): last, once the backend is Healthy. Services and
+    # ConfigMaps stay in the default wave 0, so the backend Service that nginx
+    # proxies to already exists when this Pod starts.
+    argocd.argoproj.io/sync-wave: "2"
 spec:
   replicas: {{ .Values.frontend.replicaCount }}
   selector:

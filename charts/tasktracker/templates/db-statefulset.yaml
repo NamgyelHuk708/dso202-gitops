@@ -8,6 +8,12 @@ metadata:
   name: {{ include "tasktracker.dbName" . }}
   labels:
     {{- include "tasktracker.labels" (dict "ctx" . "component" "database") | nindent 4 }}
+  annotations:
+    # Wave 0 (contract C5): the database comes first. Argo CD waits until this
+    # StatefulSet is Healthy (its Pod Ready, i.e. pg_isready passes) before it
+    # applies wave 1, so the backend never starts against a missing database.
+    # Helm ignores this annotation.
+    argocd.argoproj.io/sync-wave: "0"
 spec:
   serviceName: {{ include "tasktracker.dbName" . }}
   replicas: 1

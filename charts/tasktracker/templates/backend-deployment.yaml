@@ -5,6 +5,10 @@ metadata:
   name: {{ include "tasktracker.backendName" . }}
   labels:
     {{- include "tasktracker.labels" (dict "ctx" . "component" "backend") | nindent 4 }}
+  annotations:
+    # Wave 1 (contract C5): after the database is Healthy. The frontend (wave 2)
+    # waits for this Deployment, whose readiness probe needs the database.
+    argocd.argoproj.io/sync-wave: "1"
 spec:
   replicas: {{ .Values.backend.replicaCount }}
   selector:
