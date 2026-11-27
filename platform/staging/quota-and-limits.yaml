@@ -1,0 +1,66 @@
+# =============================================================================
+# File        : platform/staging/quota-and-limits.yaml
+# Assignment  : DSO202 Assignment 4
+# Descriptor  : Unit I 1.5.1, 1.5.3 - namespaces and their resource limits
+#               (Assignment 2 quota.yaml, namespace changed to dso202-staging)
+# Purpose     : Caps what the staging namespace may consume and gives containers
+#               default and maximum sizes. Delivered by the platform-staging
+#               Application, not by the chart: the dso202 project cannot create
+#               or change a ResourceQuota, so a chart commit cannot raise its own
+#               limits (chart contract C8).
+# Dev         : platform/dev/quota-and-limits.yaml is identical except for
+#               the namespace and the environment label.
+# =============================================================================
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: namespace-quota
+  namespace: dso202-staging
+  labels:
+    dso202/assignment: "04"
+    dso202/environment: staging
+    dso202/managed-by: argocd
+spec:
+  # Once requests.* and limits.* are quoted here, the API server rejects any Pod
+  # whose containers do not declare requests and limits (chart contract C7).
+  # The chart's three tiers request 250m CPU / 320Mi and are limited to
+  # 1000m / 896Mi, which leaves room for one surge Pod during a rolling update
+  # and for the PostSync smoke-test Job.
+  hard:
+    requests.cpu: "1"
+    requests.memory: 1Gi
+    limits.cpu: "2"
+    limits.memory: 2Gi
+    pods: "10"
+    count/services: "5"
+    count/configmaps: "10"
+    count/secrets: "10"
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: namespace-limits
+  namespace: dso202-staging
+  labels:
+    dso202/assignment: "04"
+    dso202/environment: staging
+    dso202/managed-by: argocd
+spec:
+  limits:
+    - type: Container
+      # Applied only to a container that declares nothing; the chart declares
+      # everything, so these matter only for objects added by hand.
+      default:
+        cpu: 200m
+        memory: 128Mi
+      defaultRequest:
+        cpu: 50m
+        memory: 64Mi
+      # Bounds checked against every container. The database limit (512Mi)
+      # sits exactly at the maximum: raising it in the chart would be rejected.
+      min:
+        cpu: 10m
+        memory: 16Mi
+      max:
+        cpu: "1"
+        memory: 512Mi
