@@ -12,6 +12,8 @@ metadata:
     argocd.argoproj.io/sync-wave: "2"
 spec:
   replicas: {{ .Values.frontend.replicaCount }}
+  # Contract C6: report a stalled rollout as Degraded after 120 s, not 600 s.
+  progressDeadlineSeconds: 120
   selector:
     matchLabels:
       {{- include "tasktracker.selectorLabels" (dict "ctx" . "component" "frontend") | nindent 6 }}

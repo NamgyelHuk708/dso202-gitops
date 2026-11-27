@@ -11,6 +11,10 @@ metadata:
     argocd.argoproj.io/sync-wave: "1"
 spec:
   replicas: {{ .Values.backend.replicaCount }}
+  # Contract C6: a rollout that makes no progress for 120 s is marked
+  # ProgressDeadlineExceeded, which Argo CD reports as Degraded. The Kubernetes
+  # default of 600 s would hide a broken release (Task 7) for ten minutes.
+  progressDeadlineSeconds: 120
   selector:
     matchLabels:
       {{- include "tasktracker.selectorLabels" (dict "ctx" . "component" "backend") | nindent 6 }}
