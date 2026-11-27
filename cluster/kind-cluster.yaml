@@ -1,14 +1,22 @@
 # =============================================================================
 # File        : cluster/kind-cluster.yaml
 # Assignment  : DSO202 Assignment 4
-# Descriptor  : Practical 1 - local kind cluster (reused from Assignment 3)
+# Descriptor  : Practical 1 - local kind cluster (single-node fallback)
 # Create with : kind create cluster --name dso202-gitops --config cluster/kind-cluster.yaml
-# Purpose     : One control-plane and two workers. The only host-facing port is
-#               30080, the NodePort of the dev frontend.
+# Purpose     : One control-plane node that also runs the workloads. The only
+#               host-facing port is 30080, the NodePort of the dev frontend.
+#
+# Why single-node: brief section 3.3 allows the Practical 1 single-node
+# fallback when memory is tight. This host has 15 GB shared with the desktop,
+# and the cluster must hold Argo CD (7 Pods), Sealed Secrets and two copies of
+# the Task Tracker. Each extra kind node is a full container running its own
+# kubelet and containerd, so dropping the two workers saves that overhead.
+# Side effect: every image must be side-loaded into one node only.
 #
 # Changes from the Assignment 3 file:
 #   - name: dso202-a3 -> dso202-gitops, so every kind/kubectl command in the
 #     brief (kind load ... --name dso202-gitops) targets this cluster.
+#   - The two worker nodes are removed (single-node fallback, above).
 #   - extraPortMappings: containerPort 80 -> 30080. Assignment 3 forwarded
 #     host 30080 to the ingress-nginx hostPort 80 on the node. There is no
 #     ingress controller in Assignment 4: the frontend Service is a NodePort
@@ -38,30 +46,8 @@ nodes:
         nodeRegistration:
           name: control-plane
     extraPortMappings:
-      # host 127.0.0.1:30080 -> node port 30080. kube-proxy forwards a NodePort
-      # on every node, so mapping it on the control plane alone is enough even
-      # when the frontend Pod runs on a worker.
+      # host 127.0.0.1:30080 -> node port 30080 on the only node.
       - containerPort: 30080
         hostPort: 30080
         listenAddress: "127.0.0.1"
         protocol: TCP
-
-  - role: worker
-    image: kindest/node:v1.36.1@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5
-    kubeadmConfigPatches:
-      - |
-        kind: JoinConfiguration
-        nodeRegistration:
-          name: worker-node-1
-          kubeletExtraArgs:
-            node-labels: "dso202/node-role=worker,dso202/node-index=1"
-
-  - role: worker
-    image: kindest/node:v1.36.1@sha256:3489c7674813ba5d8b1a9977baea8a6e553784dab7b84759d1014dbd78f7ebd5
-    kubeadmConfigPatches:
-      - |
-        kind: JoinConfiguration
-        nodeRegistration:
-          name: worker-node-2
-          kubeletExtraArgs:
-            node-labels: "dso202/node-role=worker,dso202/node-index=2"
