@@ -33,16 +33,17 @@ metadata:
     dso202/environment: staging
     dso202/managed-by: argocd
 rules:
-  # Empty string "" is the core API group: Pods, Services, ConfigMaps,
-  # Secrets and PVCs all live here.
-  # NOTE: 'secrets' is kept exactly as in Assignment 2. In this namespace it
-  # means the viewer can read tasktracker-credentials in plain text.
+  # Empty string "" is the core API group: Pods, Services, ConfigMaps and
+  # PVCs all live here.
+  # 'secrets' is deliberately NOT listed, unlike Assignment 2. 'get' on a
+  # Secret returns its data (only base64-encoded), so a read-only viewer
+  # would see tasktracker-credentials in plain text. Sealing the value in Git
+  # (Task 4) is pointless if any viewer can read it back from the cluster.
   - apiGroups: [""]
     resources:
       - pods
       - services
       - configmaps
-      - secrets
       - persistentvolumeclaims
     verbs: ["get", "list", "watch"]
   # Deployments live in the "apps" API group, not the core group, so a
