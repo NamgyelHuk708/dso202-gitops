@@ -477,3 +477,232 @@ root:argoproj.io/AppProject:argocd/dso202
 ![Root Application resource tree: root, Healthy and Synced to main (7ce3b4b), with one child, the dso202 AppProject](screenshots/task3-root-tree.png)
 
 Written answer Q1 is in README.md (draft).
+
+
+## Task 4
+
+Recorded 2026-11-27.
+
+### 4.1 Controller installed through Git (step 1)
+
+`argocd/applications/sealed-secrets.yaml` (Listing 9) was pushed in
+`ff3afac`, and the root created the child Application:
+
+```console
+$ kubectl get applications -n argocd
+NAME             SYNC STATUS   HEALTH STATUS
+root             Synced        Healthy
+sealed-secrets   Synced        Healthy
+```
+
+```console
+$ kubectl get pods -n sealed-secrets
+NAME                                        READY   STATUS    RESTARTS   AGE
+sealed-secrets-controller-8b5ffdf69-dcstx   1/1     Running   0          42s
+```
+
+```console
+$ kubectl get crd sealedsecrets.bitnami.com
+NAME                        CREATED AT
+sealedsecrets.bitnami.com   2026-11-27T16:29:59Z
+```
+
+```console
+$ kubectl get deploy -n sealed-secrets -o jsonpath='{.items[*].spec.template.spec.containers[*].image}{"\n"}'
+docker.io/bitnami/sealed-secrets-controller:0.40.0
+```
+
+### 4.2 Sealing-key backup (step 2)
+
+Taken before anything was sealed, outside the repository, with the brief's
+command (`kubectl get secret -n sealed-secrets -l
+sealedsecrets.bitnami.com/sealed-secrets-key -o yaml >
+../dso202-keys/sealing-key.backup.yaml`, then `chmod 600`). The file was
+written with `umask 077`, so it was never readable by other users. Its
+contents were never displayed.
+
+```console
+$ kubectl get secret -n sealed-secrets -l sealedsecrets.bitnami.com/sealed-secrets-key -o name
+secret/sealed-secrets-keydkwpk
+$ ls -l ../dso202-keys/
+total 12
+-rw------- 1 namgyel namgyel   43 Nov 27 20:35 a4-env.sh
+-rw------- 1 namgyel namgyel 7087 Nov 27 22:30 sealing-key.backup.yaml
+```
+
+### 4.3 Sealing (step 3)
+
+Input files checked before sealing (only true/false printed, never a
+value): each holds exactly `DB_USER`, `DB_PASSWORD`, `POSTGRES_USER` and
+`POSTGRES_PASSWORD`; `DB_USER` = `POSTGRES_USER`; `DB_PASSWORD` =
+`POSTGRES_PASSWORD`; there are no quotes, CR characters or stray spaces; and
+the dev and staging passwords differ. (A first attempt was abandoned
+before any commit because the passwords did not meet these rules. The inputs
+were corrected and sealed again.)
+
+```console
+$ export SEALED_SECRETS_CONTROLLER_NAMESPACE=sealed-secrets
+$ kubectl create secret generic tasktracker-credentials --namespace dso202-dev \
+    --from-env-file=secrets-plain/dev.env --dry-run=client -o yaml \
+    | kubeseal --format yaml > platform/dev/tasktracker-credentials.sealed.yaml
+$ kubectl create secret generic tasktracker-credentials --namespace dso202-staging \
+    --from-env-file=secrets-plain/staging.env --dry-run=client -o yaml \
+    | kubeseal --format yaml > platform/staging/tasktracker-credentials.sealed.yaml
+```
+
+Result (parsed from the generated files, ciphertext not shown):
+
+```text
+dev     SealedSecret tasktracker-credentials dso202-dev     keys: DB_PASSWORD DB_USER POSTGRES_PASSWORD POSTGRES_USER  template ns: dso202-dev      scope annotation: none (strict)
+staging SealedSecret tasktracker-credentials dso202-staging keys: DB_PASSWORD DB_USER POSTGRES_PASSWORD POSTGRES_USER  template ns: dso202-staging  scope annotation: none (strict)
+```
+
+A comment header was added above the generated YAML (comments do not
+affect the ciphertext).
+
+### 4.4 Platform Applications and namespaces (steps 4-5)
+
+Pushed in four commits (`332d89d` namespaces, `aede89d` sealed credentials,
+`e367cca` platform-dev, `a0cf4ba` platform-staging).
+`argocd/applications/platform-staging.yaml` and
+`platform/staging/namespace.yaml` differ from the dev files only in the
+header, name, path, namespace and environment label.
+
+### 4.5 Result (step 6)
+
+```console
+$ kubectl get applications -n argocd
+NAME               SYNC STATUS   HEALTH STATUS
+platform-dev       Synced        Healthy
+platform-staging   Synced        Healthy
+root               Synced        Healthy
+sealed-secrets     Synced        Healthy
+```
+
+```console
+$ kubectl get namespaces | grep dso202
+dso202-dev           Active   16s
+dso202-staging       Active   16s
+```
+
+```console
+$ kubectl get sealedsecret -n dso202-dev
+NAME                      STATUS   SYNCED   AGE
+tasktracker-credentials            True     15s
+```
+
+```console
+$ kubectl get sealedsecret -n dso202-staging
+NAME                      STATUS   SYNCED   AGE
+tasktracker-credentials            True     15s
+```
+
+```console
+$ kubectl describe secret tasktracker-credentials -n dso202-dev
+Name:         tasktracker-credentials
+Namespace:    dso202-dev
+Labels:       <none>
+Annotations:  <none>
+
+Type:  Opaque
+
+Data
+====
+DB_PASSWORD:        24 bytes
+DB_USER:            12 bytes
+POSTGRES_PASSWORD:  24 bytes
+POSTGRES_USER:      12 bytes
+```
+
+```console
+$ kubectl describe secret tasktracker-credentials -n dso202-staging
+Name:         tasktracker-credentials
+Namespace:    dso202-staging
+Labels:       <none>
+Annotations:  <none>
+
+Type:  Opaque
+
+Data
+====
+DB_PASSWORD:        23 bytes
+DB_USER:            12 bytes
+POSTGRES_PASSWORD:  23 bytes
+POSTGRES_USER:      12 bytes
+```
+
+```console
+$ kubectl get secret tasktracker-credentials -n dso202-dev -o jsonpath='{.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}{"\n"}'
+SealedSecret/tasktracker-credentials
+```
+
+```console
+$ kubectl get resourcequota,limitrange -n dso202-dev
+NAME                            REQUEST                                                                                                                   LIMIT                                   AGE
+resourcequota/namespace-quota   count/configmaps: 1/10, count/secrets: 1/10, count/services: 0/5, pods: 0/10, requests.cpu: 0/1, requests.memory: 0/1Gi   limits.cpu: 0/2, limits.memory: 0/2Gi   16s
+
+NAME                          CREATED AT
+limitrange/namespace-limits   2026-11-27T16:41:12Z
+```
+
+```console
+$ kubectl get resourcequota,limitrange -n dso202-staging
+NAME                            REQUEST                                                                                                                   LIMIT                                   AGE
+resourcequota/namespace-quota   count/configmaps: 1/10, count/secrets: 1/10, count/services: 0/5, pods: 0/10, requests.cpu: 0/1, requests.memory: 0/1Gi   limits.cpu: 0/2, limits.memory: 0/2Gi   17s
+
+NAME                          CREATED AT
+limitrange/namespace-limits   2026-11-27T16:41:12Z
+```
+
+```console
+$ kubectl get role,rolebinding,serviceaccount -n dso202-dev -l dso202/managed-by=argocd
+NAME                                              CREATED AT
+role.rbac.authorization.k8s.io/namespace-viewer   2026-11-27T16:41:13Z
+
+NAME                                                            ROLE                    AGE
+rolebinding.rbac.authorization.k8s.io/readonly-viewer-binding   Role/namespace-viewer   16s
+
+NAME                             AGE
+serviceaccount/readonly-viewer   16s
+```
+
+The Secret in each namespace was created by the controller: its owner is
+the SealedSecret. Each Secret has the four keys (`describe` prints sizes,
+never values). Quota, limits and RBAC come from Git through the
+platform Applications.
+
+### 4.6 No plaintext in Git (step 7)
+
+There are four distinct values. `POSTGRES_USER` and `POSTGRES_PASSWORD`
+equal `DB_USER` and `DB_PASSWORD`, so searching for the `DB_*` value of each
+environment covers every key. Each value was read from its file inside the
+command and never printed. The base64 form was searched too, because a
+base64-encoded value counts as plaintext (brief section 10). Run after the
+push and before the `.env` files were deleted:
+
+```console
+$ git log -p --all -S"$(sed -n 's/^<KEY>=//p' secrets-plain/<env>.env)" | wc -l
+commits searched: 35 (all refs), HEAD a0cf4ba
+dev DB_USER: git log -p --all -S<value> | wc -l = 0 ; -S<base64(value)> = 0
+dev DB_PASSWORD: git log -p --all -S<value> | wc -l = 0 ; -S<base64(value)> = 0
+staging DB_USER: git log -p --all -S<value> | wc -l = 0 ; -S<base64(value)> = 0
+staging DB_PASSWORD: git log -p --all -S<value> | wc -l = 0 ; -S<base64(value)> = 0
+$ git status --short --ignored
+!! secrets-plain/
+```
+
+Every search printed 0. The plaintext inputs were then deleted:
+
+```console
+$ rm secrets-plain/dev.env secrets-plain/staging.env
+$ ls -la secrets-plain/
+total 8
+drwx------  2 namgyel namgyel 4096 Nov 27 22:41 .
+drwxrwxr-x 11 namgyel namgyel 4096 Nov 27 22:24 ..
+```
+
+### 4.7 Platform Applications Healthy
+
+![Argo CD Applications page: platform-dev, platform-staging, root and sealed-secrets all Healthy and Synced](screenshots/task4-platform-healthy.png)
+
+Written answer Q2 is in README.md (draft).
