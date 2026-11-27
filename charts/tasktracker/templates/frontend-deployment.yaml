@@ -30,6 +30,11 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "tasktracker.configName" . }}
+          # Same mechanism as the backend (contract C2).
+          {{- with .Values.frontend.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           readinessProbe:
             httpGet:
               path: /

@@ -54,6 +54,12 @@ backend:
   # "*" is fine here because the browser calls the API on the SAME origin
   # (through the Ingress); prod narrows it to its own host anyway.
   corsOrigin: "*"
+  # Extra environment variables, rendered as the container's 'env' list
+  # (contract C2). Standard Kubernetes EnvVar entries, for example:
+  #   extraEnv:
+  #     - name: LOG_LEVEL
+  #       value: debug
+  extraEnv: []
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits:   { cpu: 300m, memory: 256Mi }
@@ -64,6 +70,8 @@ frontend:
   # "." makes the browser call ./api/tasks (same origin), which the Ingress
   # routes to the backend. The image's entrypoint keeps any non-empty value.
   backendUrl: "."
+  # Extra environment variables for the frontend container (contract C2).
+  extraEnv: []
   resources:
     requests: { cpu: 50m, memory: 64Mi }
     limits:   { cpu: 200m, memory: 128Mi }

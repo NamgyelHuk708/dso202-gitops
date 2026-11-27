@@ -32,6 +32,13 @@ spec:
                 name: {{ include "tasktracker.configName" . }}
             - secretRef:
                 name: {{ include "tasktracker.secretName" . }}
+          # Extra variables come straight from values (contract C2): adding one
+          # is a values change, never a template change. 'env' entries
+          # override envFrom keys of the same name.
+          {{- with .Values.backend.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           # /api/status runs SELECT 1, so "ready" means "can reach the database".
           readinessProbe:
             httpGet:
