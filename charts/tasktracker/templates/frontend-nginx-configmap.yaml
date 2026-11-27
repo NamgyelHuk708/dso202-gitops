@@ -1,0 +1,61 @@
+# =============================================================================
+# File        : charts/tasktracker/templates/frontend-nginx-configmap.yaml
+# Assignment  : DSO202 Assignment 4
+# Descriptor  : Unit III 3.2 - Helm charts; Unit I - ConfigMaps
+# Purpose     : nginx.conf for the frontend container, mounted over the image's
+#               own /etc/nginx/nginx.conf by frontend-deployment.yaml.
+# Why         : In Assignment 3 the Ingress sent /api to the backend. With no
+#               Ingress, the browser's relative ./api/... calls (backendUrl ".")
+#               reach the frontend's nginx on the NodePort, so nginx itself must
+#               proxy /api/ to the backend Service. The configuration is the
+#               Assignment 1 nginx-proxy-configmap.yaml, with the hard-coded
+#               'backend-svc:8080' replaced by the chart's backend Service name
+#               and port, so the proxy target can never drift from the Service.
+# =============================================================================
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "tasktracker.nginxConfigName" . }}
+  labels:
+    {{- include "tasktracker.labels" (dict "ctx" . "component" "frontend") | nindent 4 }}
+data:
+  nginx.conf: |
+    worker_processes auto;
+    # The image runs nginx as a non-root user, so every file nginx writes
+    # (pid, temp files) goes to /tmp, the one writable location.
+    pid /tmp/nginx.pid;
+    events {
+      worker_connections 1024;
+    }
+    http {
+      include       /etc/nginx/mime.types;
+      default_type  application/octet-stream;
+      client_body_temp_path /tmp/client_temp;
+      proxy_temp_path       /tmp/proxy_temp;
+      fastcgi_temp_path     /tmp/fastcgi_temp;
+      uwsgi_temp_path       /tmp/uwsgi_temp;
+      scgi_temp_path        /tmp/scgi_temp;
+      sendfile on;
+      keepalive_timeout 65;
+      server {
+        listen {{ .Values.frontend.port }};
+        server_name _;
+        root /usr/share/nginx/html;
+        index index.html;
+        # config.js is generated at start-up from BACKEND_URL; never cache it.
+        location = /config.js {
+          add_header Cache-Control "no-store";
+        }
+        # nginx resolves this name once, at start-up. The backend Service is
+        # in sync wave 0 and the frontend Deployment in wave 2, so the name
+        # always exists by the time this file is read.
+        location /api/ {
+          proxy_pass http://{{ include "tasktracker.backendName" . }}:{{ .Values.backend.port }}/api/;
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+        }
+        location / {
+          try_files $uri $uri/ /index.html;
+        }
+      }
+    }

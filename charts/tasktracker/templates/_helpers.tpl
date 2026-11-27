@@ -78,6 +78,7 @@ from environments/<env>/values.yaml. A release is now exactly one tag edit.
 {{- define "tasktracker.backendName" -}}{{ include "tasktracker.fullname" . }}-backend{{- end }}
 {{- define "tasktracker.frontendName" -}}{{ include "tasktracker.fullname" . }}-frontend{{- end }}
 {{- define "tasktracker.configName" -}}{{ include "tasktracker.fullname" . }}-config{{- end }}
+{{- define "tasktracker.nginxConfigName" -}}{{ include "tasktracker.fullname" . }}-frontend-nginx{{- end }}
 {{/*
 tasktracker.secretName: the Secret is NOT rendered by this chart (contract C3).
 It is created in the namespace by the Sealed Secrets controller from a

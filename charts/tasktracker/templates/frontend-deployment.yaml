@@ -23,6 +23,9 @@ spec:
         {{- include "tasktracker.labels" (dict "ctx" . "component" "frontend") | nindent 8 }}
       annotations:
         {{- include "tasktracker.configChecksums" . | nindent 8 }}
+        # A subPath mount never sees ConfigMap updates, so a changed nginx.conf
+        # must change the Pod template to roll the Pods.
+        checksum/nginx: {{ include (print .Template.BasePath "/frontend-nginx-configmap.yaml") . | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -48,5 +51,16 @@ spec:
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
+          # subPath replaces only nginx.conf; the rest of /etc/nginx (mime.types,
+          # conf.d) still comes from the image.
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
           resources:
             {{- toYaml .Values.frontend.resources | nindent 12 }}
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: {{ include "tasktracker.nginxConfigName" . }}
