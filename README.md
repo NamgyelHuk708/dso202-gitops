@@ -181,9 +181,47 @@ regenerated.
   rebuild the backup is restored before the controller starts, so the
   committed files decrypt unchanged.
 
-### Q3 (Task 5)
+### Q3 — Synced versus Healthy (Task 5)
 
-_TODO (student)_
+<!-- DRAFT: student to review -->
+
+**The difference.** *Sync status* compares Git with the cluster: is every
+object that the source renders present, with the same spec? *Health*
+describes the running objects: is a Deployment's rollout complete with Pods
+ready, is the StatefulSet's Pod ready, did the hook Job succeed? Sync answers
+"was the desired state applied?". Health answers "does the applied state
+work?". The two are independent: an Application can be OutOfSync and
+Healthy, or Synced and Progressing or Degraded.
+
+**Example from this task (evidence 5.4).** The timestamped
+`kubectl get applications -n argocd -w` during the first dev sync shows:
+
+```console
+22:50:43  tasktracker-dev       Synced        Progressing
+22:50:43  root                  Synced        Progressing
+22:50:45  tasktracker-dev       Synced        Progressing
+22:50:55  tasktracker-dev       Synced        Healthy
+```
+
+At 22:50:43 Argo CD had applied the last wave, the frontend Deployment, so
+every object matched Git and the Application was `Synced`. The frontend Pod
+had only just been created, though (`ADDED tasktracker-frontend-… 22:50:43`)
+and became ready at 22:50:54. Until then the Deployment's rollout was
+incomplete, so health was `Progressing`. The parent `root` showed the same
+`Synced`/`Progressing` pair, because the restored Application health check
+(Listing 4) passes a child's health upward. A second example is in evidence
+5.7: before its first sync, the `root` resource list showed the child
+`tasktracker-staging` as `Synced` (the Application object matches `argocd/`)
+but with health `Missing` (nothing deployed yet).
+
+**How to provoke a lasting case.** Commit a values change that Argo CD can
+apply but that cannot run, for example `images.backend.tag: "9.9"`, a tag
+that was never loaded into the node (`imagePullPolicy: Never`). The new
+Deployment spec matches Git, so the Application is `Synced`. The new Pod
+stays in `ErrImageNeverPull`, and after `progressDeadlineSeconds: 120`
+(contract C6) the Deployment reports `ProgressDeadlineExceeded`. The
+Application then becomes `Synced` + `Degraded`, and the PostSync smoke test
+does not run. Task 7's faulty backend release is this situation.
 
 ### Q4 (Task 6)
 
