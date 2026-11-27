@@ -27,7 +27,7 @@ spec:
     spec:
       containers:
         - name: db
-          image: {{ include "tasktracker.image" (dict "ctx" . "img" .Values.images.database) | quote }}
+          image: {{ include "tasktracker.image" (dict "ctx" . "name" "database" "img" .Values.images.database) | quote }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           ports:
             - name: postgres

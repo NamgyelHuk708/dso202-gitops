@@ -22,7 +22,7 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: {{ include "tasktracker.image" (dict "ctx" . "img" .Values.images.frontend) | quote }}
+          image: {{ include "tasktracker.image" (dict "ctx" . "name" "frontend" "img" .Values.images.frontend) | quote }}
           imagePullPolicy: {{ .Values.images.pullPolicy }}
           ports:
             - name: http

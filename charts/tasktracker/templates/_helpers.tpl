@@ -62,9 +62,15 @@ app.kubernetes.io/part-of: tasktracker
 app.kubernetes.io/environment: {{ include "tasktracker.environment" .ctx | quote }}
 {{- end }}
 
-{{/* tasktracker.image: "<repository>:<tag or appVersion>". Call with (dict "ctx" . "img" .Values.images.backend). */}}
+{{/*
+tasktracker.image: "<repository>:<tag>". Call with (dict "ctx" . "img" .Values.images.backend).
+The tag is required and has no fallback (contract C1). Assignment 3 fell back
+to .Chart.AppVersion; that put a tag inside the chart, so a release could
+happen without a values change and the deployed version could not be read
+from environments/<env>/values.yaml. A release is now exactly one tag edit.
+*/}}
 {{- define "tasktracker.image" -}}
-{{- printf "%s:%s" .img.repository (.img.tag | default .ctx.Chart.AppVersion) }}
+{{- printf "%s:%s" .img.repository (required (printf "images.%s.tag must be set in environments/<env>/values.yaml" .name) .img.tag) }}
 {{- end }}
 
 {{/* Names of the objects that other templates refer to - one source of truth. */}}

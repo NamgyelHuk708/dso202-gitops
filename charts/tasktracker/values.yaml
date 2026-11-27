@@ -14,8 +14,10 @@
 environment: ""
 
 # The three images are arm64-only and side-loaded with `kind load`, so the
-# kubelet must never pull them (pullPolicy Never). An empty tag means
-# "use .Chart.AppVersion".
+# kubelet must never pull them (pullPolicy Never).
+# Tags are deliberately empty here and required at render time (contract C1):
+# each environment states its tags in environments/<env>/values.yaml, so the
+# version running in an environment is always readable from one Git file.
 images:
   pullPolicy: Never
   database:

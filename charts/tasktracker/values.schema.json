@@ -48,7 +48,10 @@
       "required": ["repository", "tag"],
       "properties": {
         "repository": { "type": "string", "minLength": 1 },
-        "tag": { "type": "string" }
+        "tag": {
+          "type": "string",
+          "not": { "enum": ["latest", "stable", "master", "HEAD"] }
+        }
       }
     },
     "tier": {
