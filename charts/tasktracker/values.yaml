@@ -59,19 +59,6 @@ ingress:
   # one NGINX controller.
   host: ""
 
-quota:
-  enabled: true
-  hard:
-    requests.cpu: "1"
-    requests.memory: 1Gi
-    limits.cpu: "2"
-    limits.memory: 2Gi
-    pods: "10"
-    persistentvolumeclaims: "2"
-
-rbac:
-  create: true
-
 # Extra annotations added to every workload Pod.
 podAnnotations: {}
 
