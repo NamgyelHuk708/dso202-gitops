@@ -58,7 +58,27 @@ kind create cluster --name dso202-gitops --config cluster/kind-cluster.yaml
 
 ## How credentials are handled
 
-> TODO (Task 4).
+- The chart never renders a Secret (contract C3). Every Pod reads the Secret
+  `tasktracker-credentials`, named by `existingSecret` in
+  `environments/<env>/values.yaml`.
+- That Secret is created in the cluster by the Sealed Secrets controller from
+  `platform/<env>/tasktracker-credentials.sealed.yaml`, which is encrypted
+  with the controller's public key and safe to commit. Each environment is
+  sealed separately, in strict scope, and dev and staging use different
+  passwords.
+- Plaintext exists only briefly, in `secrets-plain/<env>.env` (git-ignored,
+  mode 600). It is turned into a SealedSecret by
+  `kubectl create secret ... --dry-run=client -o yaml | kubeseal`, so no
+  plaintext Secret is written to disk. The `.env` files are deleted after
+  sealing, and the values are kept in a password manager.
+- The controller's private key is backed up outside the repository, in
+  `../dso202-keys/sealing-key.backup.yaml` (mode 600). It is never
+  committed (`.gitignore` also matches `*sealing-key*` and `*.backup.yaml`)
+  and must be backed up again after every key renewal (every 30 days) and
+  after a rebuild.
+- Proof that no credential reached Git: `docs/evidence.md`, section 4.6. Every
+  value was searched for, as plain text and as base64, across all history,
+  with zero matches.
 
 ## Written answers
 
