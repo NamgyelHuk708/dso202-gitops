@@ -131,7 +131,55 @@ evidence 3.4), and only `platform` may target `argocd`.
 
 ### Q2 — Strict scope and loss of the sealing key (Task 4)
 
-_TODO (student)_
+<!-- DRAFT: student to review -->
+
+**What strict scope prevents.** In strict scope, the Secret's name and
+namespace are bound into the encryption. The controller decrypts
+`platform/dev/tasktracker-credentials.sealed.yaml` only as a Secret named
+`tasktracker-credentials` in `dso202-dev`. This stops the ciphertext being
+reused somewhere it was not meant for:
+
+- Copying the dev file into `dso202-staging`, or renaming it, does not give
+  staging the dev password. The controller reports `no key could decrypt
+  secret` instead.
+- Someone who may create SealedSecrets in a namespace where they can also read
+  Secrets cannot copy this public ciphertext from GitHub into that namespace
+  and read the result. The repository is public, so anyone can copy the
+  ciphertext; strict scope means only its intended name and namespace can
+  decrypt it.
+
+That is why the two environments were sealed separately (evidence 4.3): each
+file carries its own namespace, and each environment ends up with its own
+Secret (evidence 4.5: 24-byte passwords in dev, 23-byte in staging).
+
+**If the sealing key is lost.** The private key exists only in the cluster
+(`secret/sealed-secrets-keydkwpk` in `sealed-secrets`) and in the backup
+(evidence 4.2). It is the one piece of state that is not in Git and cannot be
+regenerated.
+
+- *What is lost:* every SealedSecret in Git becomes unreadable for good. The
+  ciphertext stays in the repository, but no controller can decrypt it. A
+  running cluster keeps the Secrets it already created. After a rebuild
+  (Task 9), however, a new controller makes a new key: `platform-dev` and
+  `platform-staging` go Degraded with `no key could decrypt secret`,
+  `tasktracker-credentials` is never created, and the database and backend
+  Pods cannot start because the Secret they reference does not exist.
+  Nothing has leaked, because a lost key is not a stolen key; only the
+  ability to decrypt is gone.
+- *What must be done:*
+  1. Take the plaintext values from the password manager (the `.env` files
+     were deleted), or choose new ones. A Postgres data volume that survives
+     keeps the password it was initialised with, so new values also mean
+     changing the database user's password or re-initialising the database.
+  2. Re-seal both environments against the new controller's certificate, with
+     the same pipeline.
+  3. Commit and push, and let Argo CD sync.
+  4. Back up the new key straight away.
+
+  To prevent this, the backup is taken before anything is sealed and again
+  after every key renewal (every 30 days) and every rebuild. During a
+  rebuild the backup is restored before the controller starts, so the
+  committed files decrypt unchanged.
 
 ### Q3 (Task 5)
 
