@@ -1,14 +1,22 @@
-Task Tracker release {{ .Release.Name }} (revision {{ .Release.Revision }}) in namespace {{ .Release.Namespace }}.
+{{- /*
+=============================================================================
+File        : charts/tasktracker/templates/NOTES.txt
+Assignment  : DSO202 Assignment 4
+Descriptor  : Unit III 3.2 - Helm charts
+Purpose     : Printed by 'helm install' only. Argo CD renders the chart with
+              'helm template' and never shows these notes, so they serve a
+              person testing the chart by hand. Rewritten for Assignment 4:
+              there is no Ingress and no 'helm test' Pod any more.
+=============================================================================
+*/ -}}
+Task Tracker release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
 Environment: {{ include "tasktracker.environment" . }}   backend replicas: {{ .Values.backend.replicaCount }}   frontend replicas: {{ .Values.frontend.replicaCount }}
 
 Wait for the database (slow under arm64 emulation), then the backend:
   kubectl -n {{ .Release.Namespace }} get pods -w
 
-Open the app through the shared NGINX Ingress (host port 30080):
-  http://{{ .Values.ingress.host }}:30080
-  curl -s -H "Host: {{ .Values.ingress.host }}" http://localhost:30080/api/status
+Reach the frontend through a port-forward:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "tasktracker.frontendName" . }} 8081:{{ .Values.frontend.port }}
+  curl -s http://localhost:8081/api/status
 
-Run the chart tests:
-  helm test {{ .Release.Name }} -n {{ .Release.Namespace }} --logs
-
-Note: helm uninstall keeps the database PVC (data-{{ include "tasktracker.dbName" . }}-0).
+Note: deleting the release keeps the database PVC (data-{{ include "tasktracker.dbName" . }}-0).

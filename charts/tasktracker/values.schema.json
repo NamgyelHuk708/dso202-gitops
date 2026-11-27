@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "tasktracker values",
   "type": "object",
-  "required": ["environment", "images", "database", "backend", "frontend", "ingress"],
+  "required": ["environment", "images", "database", "backend", "frontend"],
   "properties": {
     "environment": { "enum": ["", "dev", "staging", "prod"] },
     "images": {
@@ -35,14 +35,6 @@
     },
     "backend":  { "$ref": "#/$defs/tier" },
     "frontend": { "$ref": "#/$defs/tier" },
-    "ingress": {
-      "type": "object",
-      "required": ["className", "host"],
-      "properties": {
-        "className": { "type": "string", "minLength": 1 },
-        "host": { "type": "string", "pattern": "^$|^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" }
-      }
-    },
     "podAnnotations": { "type": "object", "additionalProperties": { "type": "string" } },
     "nameOverride": { "type": "string" },
     "fullnameOverride": { "type": "string" }

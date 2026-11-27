@@ -53,12 +53,6 @@ frontend:
     requests: { cpu: 50m, memory: 64Mi }
     limits:   { cpu: 200m, memory: 128Mi }
 
-ingress:
-  className: nginx
-  # Required: one host per environment, because all environments share
-  # one NGINX controller.
-  host: ""
-
 # Extra annotations added to every workload Pod.
 podAnnotations: {}
 
