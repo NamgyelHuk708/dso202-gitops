@@ -62,12 +62,52 @@ kind create cluster --name dso202-gitops --config cluster/kind-cluster.yaml
 
 ## Written answers
 
-> **STUDENT-WRITTEN.** The answers below are written by the student, not
-> generated.
+> Answers marked `<!-- DRAFT: student to review -->` were drafted with an AI
+> coding assistant from this repository's evidence, and are reviewed and
+> corrected by the student before submission.
 
 ### Q1 — Platform project by hand, dso202 by the root (Task 3)
 
-_TODO (student)_
+<!-- DRAFT: student to review -->
+
+**Why the platform project is applied by hand.** The root Application
+declares `project: platform` (`bootstrap/root/root-app.yaml`), and Argo CD
+does not accept an Application whose project does not exist yet. The root
+cannot create the project it needs before it can run, so `platform` and the
+root are the only two objects applied with `kubectl apply -f bootstrap/root`
+(evidence 3.3). Keeping `platform` out of `argocd/` also has a security
+reason. It is administrator-level: its destinations include `argocd` and
+`clusterResourceWhitelist` is `*/*`. Whoever can change it can give
+themselves those rights, so it should not change just because a file under
+`argocd/` is merged.
+
+**Why dso202 is created by the root.** `dso202` is an ordinary, restricted
+project, so it is a file in Git like every other Argo CD object
+(`argocd/projects/dso202.yaml`). Because the root delivers it, a change to
+its limits is a reviewed commit, it appears in the root's resource list, and
+the root's `selfHeal: true` reverts any edit made in the cluster. Evidence 3.4
+shows this: `dso202` is a row in `argocd app get root` and carries the
+tracking id `root:argoproj.io/AppProject:argocd/dso202`. Its sync wave `-3`
+makes it exist before any Application that refers to it.
+
+**Risk if dso202 could deploy into `argocd`.** The `argocd` namespace holds
+the objects that control Argo CD itself: `argocd-cm`, `argocd-rbac-cm`,
+`argocd-secret` (admin password hash and token signing key), every
+Application and AppProject, and the Deployments whose ServiceAccounts are
+bound to ClusterRoles. Even with the current whitelist, a chart change could
+then:
+
+- render a ConfigMap named `argocd-rbac-cm` with `g, reviewer, role:admin`,
+  making the read-only reviewer an administrator; or
+- render a Deployment that replaces `argocd-server` or runs under the
+  `argocd-application-controller` ServiceAccount, and with it act on the whole
+  cluster.
+
+This is why the upstream documentation treats such a project as having
+administrator rights. A workload commit would escape its project and gain
+control of the cluster. In this repo `dso202` is limited to `dso202-dev` and
+`dso202-staging` with no cluster-scoped kinds (`argocd proj get dso202`,
+evidence 3.4), and only `platform` may target `argocd`.
 
 ### Q2 — Strict scope and loss of the sealing key (Task 4)
 
