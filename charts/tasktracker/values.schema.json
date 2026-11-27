@@ -37,7 +37,21 @@
       }
     },
     "backend":  { "$ref": "#/$defs/tier" },
-    "frontend": { "$ref": "#/$defs/tier" },
+    "frontend": {
+      "allOf": [
+        { "$ref": "#/$defs/tier" },
+        {
+          "properties": {
+            "nodePort": {
+              "oneOf": [
+                { "type": "null" },
+                { "type": "integer", "minimum": 30000, "maximum": 32767 }
+              ]
+            }
+          }
+        }
+      ]
+    },
     "podAnnotations": { "type": "object", "additionalProperties": { "type": "string" } },
     "nameOverride": { "type": "string" },
     "fullnameOverride": { "type": "string" }

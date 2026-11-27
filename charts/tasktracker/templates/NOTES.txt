@@ -15,7 +15,8 @@ Environment: {{ include "tasktracker.environment" . }}   backend replicas: {{ .V
 Wait for the database (slow under arm64 emulation), then the backend:
   kubectl -n {{ .Release.Namespace }} get pods -w
 
-Reach the frontend through a port-forward:
+The frontend Service is NodePort {{ .Values.frontend.nodePort }}. Only 30080 is mapped to the host
+(http://localhost:30080); for any other port use a port-forward:
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "tasktracker.frontendName" . }} 8081:{{ .Values.frontend.port }}
   curl -s http://localhost:8081/api/status
 

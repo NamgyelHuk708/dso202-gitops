@@ -70,6 +70,10 @@ frontend:
   # "." makes the browser call ./api/tasks (same origin), which the Ingress
   # routes to the backend. The image's entrypoint keeps any non-empty value.
   backendUrl: "."
+  # NodePort of the frontend Service (contract C10). No default: NodePorts are
+  # cluster-wide, so each environment must pick its own (30080 dev, 30081
+  # staging) in environments/<env>/values.yaml.
+  nodePort: null
   # Extra environment variables for the frontend container (contract C2).
   extraEnv: []
   resources:
