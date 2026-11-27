@@ -1,0 +1,72 @@
+# =============================================================================
+# File        : platform/staging/rbac.yaml
+# Assignment  : DSO202 Assignment 4
+# Descriptor  : Unit II 2.3 - Kubernetes RBAC (Role, RoleBinding)
+#               (Assignment 2 rbac.yaml, namespace changed to dso202-staging)
+# Purpose     : A read-only identity for the staging namespace. Delivered by the
+#               platform-staging Application, not by the chart: the dso202 project
+#               may not create Roles or RoleBindings, so a chart commit cannot
+#               grant itself permissions (chart contract C8).
+# Dev         : platform/dev/rbac.yaml is identical except for the
+#               namespace and the environment label.
+# =============================================================================
+# The ServiceAccount is kept from Assignment 2 because it is the subject of the
+# RoleBinding below; without it the binding would grant rights to nobody. It is
+# a platform object, so it is NOT in the dso202 project whitelist.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: readonly-viewer
+  namespace: dso202-staging
+  labels:
+    dso202/assignment: "04"
+    dso202/environment: staging
+    dso202/managed-by: argocd
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: namespace-viewer
+  namespace: dso202-staging
+  labels:
+    dso202/assignment: "04"
+    dso202/environment: staging
+    dso202/managed-by: argocd
+rules:
+  # Empty string "" is the core API group: Pods, Services, ConfigMaps,
+  # Secrets and PVCs all live here.
+  # NOTE: 'secrets' is kept exactly as in Assignment 2. In this namespace it
+  # means the viewer can read tasktracker-credentials in plain text.
+  - apiGroups: [""]
+    resources:
+      - pods
+      - services
+      - configmaps
+      - secrets
+      - persistentvolumeclaims
+    verbs: ["get", "list", "watch"]
+  # Deployments live in the "apps" API group, not the core group, so a
+  # separate rule is required to cover them.
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - replicasets
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: readonly-viewer-binding
+  namespace: dso202-staging
+  labels:
+    dso202/assignment: "04"
+    dso202/environment: staging
+    dso202/managed-by: argocd
+subjects:
+  - kind: ServiceAccount
+    name: readonly-viewer
+    namespace: dso202-staging
+roleRef:
+  kind: Role
+  name: namespace-viewer
+  apiGroup: rbac.authorization.k8s.io
