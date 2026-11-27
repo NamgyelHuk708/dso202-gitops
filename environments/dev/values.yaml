@@ -1,0 +1,40 @@
+# =============================================================================
+# File        : environments/dev/values.yaml
+# Assignment  : DSO202 Assignment 4
+# Descriptor  : Unit III 3.2 - Helm values; Unit IV 4.3.1 - Application sources
+# Purpose     : Everything that differs in dev, and nothing else. The chart is
+#               identical in both environments (brief section 7.1); this file
+#               and the Application's targetRevision are the only differences.
+# Used by     : argocd/applications/tasktracker-dev.yaml, as
+#               valueFiles: ../../environments/dev/values.yaml
+#               (the path is relative to charts/tasktracker).
+# Reproduce   : helm template tasktracker charts/tasktracker -f environments/dev/values.yaml
+# Staging     : environments/staging/values.yaml has the same keys.
+# =============================================================================
+
+# Fills the app.kubernetes.io/environment label on every object.
+environment: dev
+
+# Created in dso202-dev by the Sealed Secrets controller from
+# platform/dev/tasktracker-credentials.sealed.yaml (Task 4). Only the NAME is
+# here; no credential value ever appears in a values file (contract C3).
+existingSecret: tasktracker-credentials
+
+# Exact tags only (contract C1). A release (Task 7) is a change to these lines.
+images:
+  database:
+    tag: "1.0"
+  backend:
+    tag: "1.0"
+  frontend:
+    tag: "1.0"
+
+# One replica per tier to fit the cluster in the available memory (brief 3.3).
+# The database is a StatefulSet fixed at one replica by the chart.
+backend:
+  replicaCount: 1
+
+frontend:
+  replicaCount: 1
+  # Mapped to http://localhost:30080 by cluster/kind-cluster.yaml (contract C10).
+  nodePort: 30080

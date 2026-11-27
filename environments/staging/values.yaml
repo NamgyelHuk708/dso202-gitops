@@ -1,0 +1,41 @@
+# =============================================================================
+# File        : environments/staging/values.yaml
+# Assignment  : DSO202 Assignment 4
+# Descriptor  : Unit III 3.2 - Helm values; Unit IV 4.3.1 - Application sources
+# Purpose     : Everything that differs in staging, and nothing else. The chart
+#               is identical in both environments (brief section 7.1).
+# Used by     : argocd/applications/tasktracker-staging.yaml, as
+#               valueFiles: ../../environments/staging/values.yaml
+#               Staging reads this file AT A GIT TAG, not at main: editing it on
+#               main changes nothing in staging until a new tag is promoted.
+# Reproduce   : helm template tasktracker charts/tasktracker -f environments/staging/values.yaml
+# Dev         : environments/dev/values.yaml has the same keys.
+# =============================================================================
+
+# Fills the app.kubernetes.io/environment label on every object.
+environment: staging
+
+# Created in dso202-staging by the Sealed Secrets controller from
+# platform/staging/tasktracker-credentials.sealed.yaml (Task 4). Same name as in
+# dev, but a separately sealed Secret: a SealedSecret is bound to one namespace.
+existingSecret: tasktracker-credentials
+
+# Exact tags only (contract C1). Promotion (Task 7) changes these lines, then
+# a new tag makes the change visible to staging.
+images:
+  database:
+    tag: "1.0"
+  backend:
+    tag: "1.0"
+  frontend:
+    tag: "1.0"
+
+# One replica per tier to fit the cluster in the available memory (brief 3.3).
+backend:
+  replicaCount: 1
+
+frontend:
+  replicaCount: 1
+  # Different from dev because a NodePort is reserved cluster-wide. Not mapped
+  # to the host: staging is reached with kubectl port-forward (brief 6.3).
+  nodePort: 30081
