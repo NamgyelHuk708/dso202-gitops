@@ -206,3 +206,140 @@ The Assignment 2 viewer Role (`namespace-viewer`) granted get/list/watch on
 `secrets`. It was removed in `platform/dev/rbac.yaml` and
 `platform/staging/rbac.yaml`: in these namespaces it would let a read-only
 identity read `tasktracker-credentials` back in plain text.
+
+## Task 2
+
+Recorded 2026-11-27.
+
+### 2.1 Render checks (step 2, nothing applied)
+
+```console
+$ kubectl kustomize bootstrap/argocd | grep -E '^kind: (Deployment|StatefulSet)$' | sort | uniq -c
+      6 kind: Deployment
+      1 kind: StatefulSet
+```
+
+```console
+$ kubectl kustomize bootstrap/argocd | grep 'image:' | sort -u
+        image: ghcr.io/dexidp/dex:v2.45.1
+        image: public.ecr.aws/docker/library/redis:8.2.3-alpine
+        image: quay.io/argoproj/argocd:v3.5.6
+```
+
+None of the three images comes from Docker Hub. Of the 60 rendered objects,
+50 are namespaced and all 50 are in `argocd`. The other 10 are cluster-scoped
+(the Namespace, 3 CRDs, 3 ClusterRoles, 3 ClusterRoleBindings), and the
+subjects of all three ClusterRoleBindings name namespace `argocd`.
+
+### 2.2 Server-side apply (step 3)
+
+```console
+$ kubectl apply -k bootstrap/argocd --server-side --force-conflicts
+namespace/argocd serverside-applied
+customresourcedefinition.apiextensions.k8s.io/applications.argoproj.io serverside-applied
+customresourcedefinition.apiextensions.k8s.io/applicationsets.argoproj.io serverside-applied
+customresourcedefinition.apiextensions.k8s.io/appprojects.argoproj.io serverside-applied
+...
+deployment.apps/argocd-server serverside-applied
+statefulset.apps/argocd-application-controller serverside-applied
+...
+```
+
+60 objects, all `serverside-applied` (full list shortened).
+
+### 2.3 Readiness (step 4)
+
+The first `kubectl wait` timed out on five Deployments while the images were
+still being pulled (about 3 minutes per image on this network). Run again:
+
+```console
+$ kubectl wait --for=condition=Available deployment --all -n argocd --timeout=300s
+deployment.apps/argocd-applicationset-controller condition met
+deployment.apps/argocd-dex-server condition met
+deployment.apps/argocd-notifications-controller condition met
+deployment.apps/argocd-redis condition met
+deployment.apps/argocd-repo-server condition met
+deployment.apps/argocd-server condition met
+```
+
+```console
+$ kubectl rollout status statefulset/argocd-application-controller -n argocd --timeout=300s
+partitioned roll out complete: 1 new pods have been updated...
+```
+
+```console
+$ kubectl get pods -n argocd
+NAME                                                READY   STATUS    RESTARTS   AGE
+argocd-application-controller-0                     1/1     Running   0          8m16s
+argocd-applicationset-controller-58bb5c7479-xwg6b   1/1     Running   0          8m16s
+argocd-dex-server-dd6b85d9c-wpxpj                   1/1     Running   0          8m16s
+argocd-notifications-controller-6b85c65458-x4mz5    1/1     Running   0          8m16s
+argocd-redis-869b85489d-cqrlz                       1/1     Running   0          8m16s
+argocd-repo-server-5bf66565cd-xrwb9                 1/1     Running   0          8m16s
+argocd-server-7474bb8f76-vlsrl                      1/1     Running   0          8m16s
+```
+
+Seven Pods Running, no restarts.
+
+```console
+$ kubectl get crd | grep argoproj.io
+applications.argoproj.io      2026-11-27T15:53:12Z
+applicationsets.argoproj.io   2026-11-27T15:53:12Z
+appprojects.argoproj.io       2026-11-27T15:53:12Z
+```
+
+### 2.4 Port-forward and sign-in (step 5)
+
+Host port 8080 is taken on this machine by a local Jenkins service
+(`jenkins.war --httpPort=8080`), so `kubectl port-forward ... 8080:443` fails
+with `bind: address already in use`. Only the local port is changed:
+
+```console
+$ kubectl port-forward svc/argocd-server -n argocd 8443:443
+Forwarding from 127.0.0.1:8443 -> 8080
+Forwarding from [::1]:8443 -> 8080
+```
+
+```console
+$ argocd login localhost:8443 --username admin --insecure   # password from 'argocd admin initial-password', not recorded
+'admin:login' logged in successfully
+Context 'localhost:8443' updated
+```
+
+### 2.5 Local settings applied (step 6)
+
+```console
+$ kubectl get configmap argocd-cm -n argocd -o yaml | grep -E 'timeout.reconciliation|accounts.reviewer'
+  accounts.reviewer: login
+  timeout.reconciliation: 60s
+  timeout.reconciliation.jitter: 10s
+```
+
+```console
+$ argocd version
+argocd: v3.5.6+c2b1e30
+  BuildDate: 2026-10-20T19:01:52Z
+  GitCommit: c2b1e3017e2cec86b122172e861dcd026453ae44
+  GitTreeState: clean
+  GoVersion: go1.26.10
+  Compiler: gc
+  Platform: linux/amd64
+argocd-server: v3.5.6
+  BuildDate: 2026-10-20T18:33:20Z
+  GitCommit: c2b1e3017e2cec86b122172e861dcd026453ae44
+  GitTreeState: clean
+  GitTag: v3.5.6
+  GoVersion: go1.26.10
+  Compiler: gc
+  Platform: linux/amd64
+  Kustomize Version: v5.8.1 2026-02-09T16:15:27Z
+  Helm Version: v4.2.1+gd591a19
+  Kubectl Version: v0.36.1
+  Jsonnet Version: v0.22.0
+```
+
+### 2.6 Argo CD UI after sign-in as admin
+
+![Argo CD UI, signed in as admin](screenshots/task2-argocd-ui.png)
+
+The Applications page, empty until Task 3 creates the root Application.
