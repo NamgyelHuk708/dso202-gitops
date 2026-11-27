@@ -39,6 +39,10 @@ Repository: https://github.com/NamgyelHuk708/dso202-gitops.git
 | `environments/<env>/values.yaml` | the only per-environment differences |
 | `docs/evidence.md` | command output for every task |
 
+## Local port note
+
+The Argo CD UI and API are reached with `kubectl port-forward svc/argocd-server -n argocd 8443:443` (https://localhost:8443) instead of the brief's 8080, because host port 8080 is taken by a Jenkins service on this machine.
+
 ## Build from an empty machine
 
 > TODO (Task 9): the exact command sequence practised in the rebuild.
