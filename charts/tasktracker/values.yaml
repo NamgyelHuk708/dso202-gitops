@@ -1,7 +1,14 @@
-# values.yaml - default configuration of the tasktracker chart.
-# Every key can be overridden with -f <file> or --set <key>=<value>.
-# Environment differences live in ../environments/<env>.yaml, credentials in
-# the gitignored ../environments/secrets-<env>.yaml.
+# =============================================================================
+# File        : charts/tasktracker/values.yaml
+# Assignment  : DSO202 Assignment 4
+# Descriptor  : Unit III 3.2 - Helm charts (values)
+# Purpose     : Defaults shared by every environment. Anything that differs
+#               between dev and staging (image tags, replicas, NodePort,
+#               existingSecret) lives in environments/<env>/values.yaml, which
+#               the Argo CD Applications pass as their valueFiles.
+#               No credential appears here or in any values file: the chart
+#               only names the Secret (existingSecret, contract C3).
+# =============================================================================
 
 # Environment name. No default on purpose: rendering stops until it is set.
 environment: ""
@@ -21,11 +28,17 @@ images:
     repository: sarojsanyasi/dso202-frontend
     tag: ""
 
+# Name of an existing Secret in the release namespace that holds the database
+# credentials. The chart never renders a Secret (contract C3): in Assignment 4
+# the Secret is decrypted from a SealedSecret by the Sealed Secrets controller.
+# It must contain four keys, read through envFrom by the backend and database:
+#   DB_USER, DB_PASSWORD          (backend)
+#   POSTGRES_USER, POSTGRES_PASSWORD (postgres image)
+# No default on purpose: rendering stops until it is set.
+existingSecret: ""
+
 database:
   name: tasksdb
-  # Credentials have no defaults: supply them from a gitignored file.
-  user: ""
-  password: ""
   storage:
     size: 1Gi
     storageClassName: standard

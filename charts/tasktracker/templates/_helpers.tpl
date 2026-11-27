@@ -72,7 +72,15 @@ app.kubernetes.io/environment: {{ include "tasktracker.environment" .ctx | quote
 {{- define "tasktracker.backendName" -}}{{ include "tasktracker.fullname" . }}-backend{{- end }}
 {{- define "tasktracker.frontendName" -}}{{ include "tasktracker.fullname" . }}-frontend{{- end }}
 {{- define "tasktracker.configName" -}}{{ include "tasktracker.fullname" . }}-config{{- end }}
-{{- define "tasktracker.secretName" -}}{{ include "tasktracker.fullname" . }}-secret{{- end }}
+{{/*
+tasktracker.secretName: the Secret is NOT rendered by this chart (contract C3).
+It is created in the namespace by the Sealed Secrets controller from a
+SealedSecret in platform/<env>/, so the chart only needs its name. Rendering
+stops if the name is missing, instead of producing Pods that can never start.
+*/}}
+{{- define "tasktracker.secretName" -}}
+{{- required "existingSecret must be set: the name of the Secret holding the database credentials" .Values.existingSecret }}
+{{- end }}
 
 {{/*
 tasktracker.configChecksums: Pod annotation holding a hash of the rendered
