@@ -1,0 +1,27 @@
+# =============================================================================
+# File        : charts/tasktracker/Chart.yaml
+# Assignment  : DSO202 Assignment 4
+# Descriptor  : Unit III 3.2 - Helm charts
+# Purpose     : Identity of the Task Tracker chart, ported from Assignment 3.
+#               Renamed from task-tracker to tasktracker so that, with the fixed
+#               release name 'tasktracker' used by both Applications, the
+#               fullname helper yields plain 'tasktracker' and the objects are
+#               tasktracker-db, tasktracker-backend and tasktracker-frontend.
+# =============================================================================
+apiVersion: v2                    # chart format for Helm 3 and Helm 4
+name: tasktracker                 # must match the directory name
+description: >-
+  DSO202 three-tier Task Tracker (nginx frontend, Node.js backend, PostgreSQL
+  StatefulSet), delivered by Argo CD to the dev and staging namespaces.
+type: application
+# Version of the CHART. 0.1.0 was Assignment 3; the GitOps changes below are
+# not backwards compatible (no Secret, no Ingress), hence a minor bump.
+version: 0.2.0
+# Version of the APPLICATION images, for the app.kubernetes.io/version label
+# only. It is NOT used as an image tag: every tag is set explicitly in
+# environments/<env>/values.yaml (chart contract C1).
+appVersion: "1.0"
+kubeVersion: ">=1.30.0-0"         # -0 also accepts pre-release cluster builds
+keywords: [dso202, tasktracker, statefulset, gitops]
+maintainers:
+  - name: Namgyel Huk
