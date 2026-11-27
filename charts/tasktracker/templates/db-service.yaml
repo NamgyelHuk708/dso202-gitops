@@ -1,4 +1,10 @@
-{{- /* db-service.yaml - headless Service: gives db-0 a stable DNS name. */}}
+# =============================================================================
+# File        : charts/tasktracker/templates/db-service.yaml
+# Assignment  : DSO202 Assignment 4
+# Descriptor  : Unit III 3.2 - Helm charts
+# Purpose     : Headless Service (clusterIP: None) that gives the StatefulSet's
+#               Pod a stable DNS name; the backend's DB_HOST points at it.
+# =============================================================================
 apiVersion: v1
 kind: Service
 metadata:

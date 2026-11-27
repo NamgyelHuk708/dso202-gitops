@@ -1,7 +1,14 @@
 {{/*
-_helpers.tpl - named templates shared by every file in templates/.
-Files starting with "_" never render as objects. Every name is prefixed
-with the chart name because named templates are global across subcharts.
+=============================================================================
+File        : charts/tasktracker/templates/_helpers.tpl
+Assignment  : DSO202 Assignment 4
+Descriptor  : Unit III 3.2 - Helm charts (named templates)
+Purpose     : Named templates shared by every file in templates/. Files
+              starting with "_" never render as objects. Every name is
+              prefixed with the chart name because named templates are global
+              across subcharts. Object names are built here once, so the
+              ConfigMap, the nginx proxy and the Services always agree.
+=============================================================================
 */}}
 
 {{/* tasktracker.name: chart name, or nameOverride. */}}
@@ -37,7 +44,7 @@ tasktracker.environment: stops rendering with a clear message when no
 environment is chosen, so no object is ever produced without one.
 */}}
 {{- define "tasktracker.environment" -}}
-{{- required "environment must be set (dev, staging or prod): pass -f environments/<env>.yaml" .Values.environment }}
+{{- required "environment must be set (dev or staging): pass -f environments/<env>/values.yaml" .Values.environment }}
 {{- end }}
 
 {{/*

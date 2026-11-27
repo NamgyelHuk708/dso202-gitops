@@ -1,4 +1,12 @@
-{{- /* backend-deployment.yaml - Node.js API. */}}
+# =============================================================================
+# File        : charts/tasktracker/templates/backend-deployment.yaml
+# Assignment  : DSO202 Assignment 4
+# Descriptor  : Unit III 3.2 - Helm charts; Unit IV 4.3.2 (sync waves),
+#               4.3.3 (health checks)
+# Purpose     : The Node.js API. Reads settings from the shared ConfigMap and
+#               credentials from existingSecret; its readiness probe is what
+#               Argo CD's health check (and therefore wave 2) waits on.
+# =============================================================================
 apiVersion: apps/v1
 kind: Deployment
 metadata:

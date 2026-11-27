@@ -1,10 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "tasktracker values",
+  "$comment": "File: charts/tasktracker/values.schema.json | Assignment: DSO202 Assignment 4 | Descriptor: Unit III 3.2 - Helm charts (values schema) | Purpose: helm lint/template/install validate every values file against this schema, so a missing tag, a floating tag, a credential under database, or a NodePort outside 30000-32767 fails before Argo CD ever syncs. JSON has no comments, hence this $comment keyword.",
   "type": "object",
   "required": ["environment", "existingSecret", "images", "database", "backend", "frontend"],
   "properties": {
-    "environment": { "enum": ["", "dev", "staging", "prod"] },
+    "environment": { "enum": ["", "dev", "staging"] },
     "existingSecret": {
       "type": "string",
       "pattern": "^$|^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
