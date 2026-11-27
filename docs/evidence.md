@@ -706,3 +706,487 @@ drwxrwxr-x 11 namgyel namgyel 4096 Nov 27 22:24 ..
 ![Argo CD Applications page: platform-dev, platform-staging, root and sealed-secrets all Healthy and Synced](screenshots/task4-platform-healthy.png)
 
 Written answer Q2 is in README.md (draft).
+
+
+## Task 5
+
+Recorded 2026-11-27.
+
+### 5.0 Images loaded into the cluster
+
+The images are arm64-only (run through qemu-aarch64, registered on the host)
+and use `imagePullPolicy: Never`, so they are side-loaded into the node.
+`busybox:1.37` (the smoke test) was loaded too, so the node does not pull it
+from Docker Hub (section 3.4).
+
+```console
+$ kind load docker-image sarojsanyasi/dso202-db:1.0 --name dso202-gitops
+$ kind load docker-image sarojsanyasi/dso202-backend:1.0 --name dso202-gitops
+$ kind load docker-image sarojsanyasi/dso202-frontend:1.0 --name dso202-gitops
+$ kind load docker-image busybox:1.37 --name dso202-gitops
+$ docker exec dso202-gitops-control-plane crictl images | grep -E "dso202|busybox"
+docker.io/library/busybox                       1.37                 30ecbe1509090       4.66MB
+docker.io/sarojsanyasi/dso202-backend           1.0                  f0dc44e65e5a2       167MB
+docker.io/sarojsanyasi/dso202-db                1.0                  5c64c4cb287f5       294MB
+docker.io/sarojsanyasi/dso202-frontend          1.0                  a66ea22384e99       81MB
+```
+
+**Tag 1.1 is not published yet.** Pulling it fails, and Docker Hub lists only
+`1.0` for all three repositories. The 1.1 images are needed in Task 7, not
+here.
+
+```console
+$ docker pull --platform linux/arm64 sarojsanyasi/dso202-backend:1.1
+Error response from daemon: manifest for sarojsanyasi/dso202-backend:1.1 not found: manifest unknown: manifest unknown
+$ docker pull --platform linux/arm64 sarojsanyasi/dso202-frontend:1.1
+Error response from daemon: manifest for sarojsanyasi/dso202-frontend:1.1 not found: manifest unknown: manifest unknown
+$ curl -s "https://hub.docker.com/v2/repositories/sarojsanyasi/dso202-<tier>/tags"   # names only
+dso202-backend:  1.0
+dso202-frontend: 1.0
+dso202-db:       1.0
+```
+
+### 5.1 Smoke test (step 1)
+
+`charts/tasktracker/templates/smoke-test-job.yaml` is Listing 13. The backend
+URL is built from the chart's helper and value
+(`{{ include "tasktracker.backendName" . }}:{{ .Values.backend.port }}`),
+which render as `tasktracker-backend:8080`, the same as the Service. The chart
+now renders exactly the kinds in the dso202 whitelist (Task 3):
+
+```console
+$ helm template tasktracker charts/tasktracker -f environments/dev/values.yaml | grep '^kind:' | sort | uniq -c
+      2 kind: ConfigMap
+      2 kind: Deployment
+      1 kind: Job
+      3 kind: Service
+      1 kind: StatefulSet
+$ helm lint charts/tasktracker -f environments/dev/values.yaml | tail -1
+1 chart(s) linted, 0 chart(s) failed
+$ helm lint charts/tasktracker -f environments/staging/values.yaml | tail -1
+1 chart(s) linted, 0 chart(s) failed
+```
+
+Requests across all four Pods fit the namespace quota: requests cpu 0.26/1,
+memory 336Mi/1Gi; limits cpu 1.05/2, memory 928Mi/2Gi.
+
+### 5.2 Baseline tag (step 2)
+
+```console
+$ git push origin main
+   20fed7b..c72c368  main -> main
+$ git tag -a v1.0.0 -m "Baseline release: images 1.0"
+$ git push origin v1.0.0
+ * [new tag]         v1.0.0 -> v1.0.0
+$ git ls-remote --tags origin
+ec20e5dfbac5ebfc49d18e887bc35855f3d77140	refs/tags/v1.0.0
+c72c3681904a98e0de8614f081f32bab1643cf93	refs/tags/v1.0.0^{}
+```
+
+`v1.0.0` points at `c72c368`, which contains the chart, the smoke test and
+`environments/staging/values.yaml`.
+
+### 5.3 Applications (step 3)
+
+Listings 14 and 15, pushed in `bc90220`. Apart from comments, the two files
+differ only in:
+
+```console
+$ diff <(grep -v '^ *#' argocd/applications/tasktracker-dev.yaml) <(grep -v '^ *#' argocd/applications/tasktracker-staging.yaml)
+4c4
+<   name: tasktracker-dev
+---
+>   name: tasktracker-staging
+7c7
+<     dso202/environment: dev
+---
+>     dso202/environment: staging
+17c17
+<     targetRevision: main
+---
+>     targetRevision: v1.0.0
+22c22
+<         - ../../environments/dev/values.yaml
+---
+>         - ../../environments/staging/values.yaml
+26c26
+<     namespace: dso202-dev
+---
+>     namespace: dso202-staging
+29,31d28
+<     automated:
+<       prune: true
+<       selfHeal: true
+33c30
+<       limit: 5
+---
+>       limit: 3
+```
+
+### 5.4 Dev deploys in wave order (step 4)
+
+`kubectl get pods -n dso202-dev -w`, started before the push, with a
+timestamp added to each line. Shown: each Pod's creation (`ADDED`) and the
+moment it became ready (or `Succeeded`):
+
+```console
+22:49:54  EVENT   NAME               PHASE     READY    CREATED
+22:49:54  ADDED   tasktracker-db-0   Pending   <none>   2026-11-27T16:49:54Z
+22:50:20  MODIFIED   tasktracker-db-0   Running   true     2026-11-27T16:49:54Z
+22:50:21  ADDED      tasktracker-backend-584654f6c8-jk6xv   Pending   <none>   2026-11-27T16:50:21Z
+22:50:43  MODIFIED   tasktracker-backend-584654f6c8-jk6xv   Running   true     2026-11-27T16:50:21Z
+22:50:43  ADDED      tasktracker-frontend-d5b8bf677-fzm5n   Pending   <none>   2026-11-27T16:50:43Z
+22:50:54  MODIFIED   tasktracker-frontend-d5b8bf677-fzm5n   Running   true     2026-11-27T16:50:43Z
+22:50:55  ADDED      tasktracker-smoke-test-skzzg           Pending   <none>   2026-11-27T16:50:55Z
+22:50:59  MODIFIED   tasktracker-smoke-test-skzzg           Running   true     2026-11-27T16:50:55Z
+22:51:01  MODIFIED   tasktracker-smoke-test-skzzg           Succeeded   false    2026-11-27T16:50:55Z
+```
+
+| Wave | Pod | Created | Ready |
+|---|---|---|---|
+| 0 | `tasktracker-db-0` | 22:49:54 | 22:50:20 |
+| 1 | `tasktracker-backend-…` | 22:50:21 | 22:50:43 |
+| 2 | `tasktracker-frontend-…` | 22:50:43 | 22:50:54 |
+| PostSync | `tasktracker-smoke-test-…` | 22:50:55 | Succeeded 22:51:01 |
+
+Each Pod is created only after the previous wave is ready, and the smoke
+test runs once, after the frontend is ready.
+
+`kubectl get applications -n argocd -w` during the same sync (timestamped):
+
+```console
+22:49:35  root               Synced        Healthy
+22:49:42  root               Synced        Healthy
+22:49:45  root               Synced        Healthy
+22:49:45  root               Synced        Healthy
+22:49:45  root               OutOfSync     Healthy
+22:49:47  root               OutOfSync     Healthy
+22:49:50  root               OutOfSync     Healthy
+22:49:52  root               OutOfSync     Healthy
+22:49:52  tasktracker-staging                 
+22:49:52  tasktracker-dev                     
+22:49:52  root                  OutOfSync     Healthy
+22:49:52  root                  OutOfSync     Healthy
+22:49:52  root                  Synced        Progressing
+22:49:52  root                  Synced        Progressing
+22:49:53  tasktracker-dev                     
+22:49:53  tasktracker-dev                     
+22:49:53  tasktracker-dev       OutOfSync     Missing
+22:49:53  tasktracker-staging   OutOfSync     Missing
+22:49:53  tasktracker-dev       OutOfSync     Healthy
+22:49:53  root                  Synced        Healthy
+22:49:54  tasktracker-dev       OutOfSync     Progressing
+22:49:54  root                  Synced        Progressing
+22:49:56  tasktracker-dev       OutOfSync     Progressing
+22:49:56  tasktracker-dev       OutOfSync     Progressing
+22:50:21  tasktracker-dev       OutOfSync     Healthy
+22:50:21  root                  Synced        Healthy
+22:50:21  tasktracker-dev       OutOfSync     Progressing
+22:50:21  root                  Synced        Progressing
+22:50:23  tasktracker-dev       OutOfSync     Progressing
+22:50:43  tasktracker-dev       OutOfSync     Healthy
+22:50:43  root                  Synced        Healthy
+22:50:43  tasktracker-dev       Synced        Progressing
+22:50:43  root                  Synced        Progressing
+22:50:45  tasktracker-dev       Synced        Progressing
+22:50:55  tasktracker-dev       Synced        Healthy
+22:50:55  tasktracker-dev       Synced        Healthy
+22:50:55  root                  Synced        Healthy
+22:50:55  tasktracker-dev       Synced        Healthy
+22:51:02  tasktracker-dev       Synced        Healthy
+22:51:02  tasktracker-dev       Synced        Healthy
+22:51:02  tasktracker-dev       Synced        Healthy
+22:51:18  tasktracker-staging   OutOfSync     Missing
+22:51:32  tasktracker-staging   OutOfSync     Missing
+22:51:32  tasktracker-staging   OutOfSync     Missing
+22:51:33  tasktracker-staging   OutOfSync     Healthy
+22:51:33  tasktracker-staging   OutOfSync     Healthy
+22:51:33  tasktracker-staging   OutOfSync     Progressing
+22:51:33  root                  Synced        Progressing
+22:51:35  tasktracker-staging   OutOfSync     Progressing
+22:51:35  tasktracker-staging   OutOfSync     Progressing
+22:51:59  tasktracker-staging   OutOfSync     Healthy
+22:52:00  root                  Synced        Healthy
+22:52:00  tasktracker-staging   OutOfSync     Progressing
+22:52:00  root                  Synced        Progressing
+22:52:01  tasktracker-staging   OutOfSync     Progressing
+22:52:19  tasktracker-dev       Synced        Healthy
+22:52:21  tasktracker-staging   OutOfSync     Progressing
+22:52:31  tasktracker-staging   OutOfSync     Healthy
+22:52:31  root                  Synced        Healthy
+22:52:31  tasktracker-staging   Synced        Progressing
+22:52:31  root                  Synced        Progressing
+22:52:33  tasktracker-staging   Synced        Progressing
+22:52:43  tasktracker-staging   Synced        Healthy
+22:52:43  tasktracker-staging   Synced        Healthy
+22:52:43  root                  Synced        Healthy
+22:52:43  tasktracker-staging   Synced        Healthy
+22:52:50  tasktracker-staging   Synced        Healthy
+22:52:50  tasktracker-staging   Synced        Healthy
+22:52:51  tasktracker-staging   Synced        Healthy
+22:52:51  tasktracker-staging   Synced        Healthy
+22:52:52  tasktracker-staging   Synced        Healthy
+22:53:19  root                  Synced        Healthy
+22:53:27  tasktracker-dev       Synced        Healthy
+22:54:23  tasktracker-staging   Synced        Healthy
+22:54:25  root                  Synced        Healthy
+```
+
+```console
+$ kubectl get job -n dso202-dev
+NAME                     STATUS     COMPLETIONS   DURATION   AGE
+tasktracker-smoke-test   Complete   1/1           7s         25s
+```
+
+```console
+$ kubectl logs job/tasktracker-smoke-test -n dso202-dev
+[{"id":1,"title":"Set up kind cluster","description":"Bring up the local cluster from Practical 1","status":"done","created_at":"2026-11-27T16:50:22.853Z"},{"id":2,"title":"Write namespace manifest","description":"One namespace for all assignment resources","status":"in_progress","created_at":"2026-11-27T16:50:22.853Z"},{"id":3,"title":"Wire ConfigMap and Secret","description":"DB_* and POSTGRES_* must carry matching values","status":"pending","created_at":"2026-11-27T16:50:22.853Z"}]
+```
+
+The Job printed the backend's `GET /api/tasks` response (the three seed
+rows from the database), then exited 0.
+
+```console
+$ argocd app get tasktracker-dev
+Name:               argocd/tasktracker-dev
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-dev
+URL:                https://localhost:8443/applications/tasktracker-dev
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           main
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/dev/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Automated (Prune)
+Sync Status:        Synced to main (bc90220)
+Health Status:      Healthy
+
+GROUP  KIND         NAMESPACE   NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-dev  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx created
+       ConfigMap    dso202-dev  tasktracker-config          Synced                        configmap/tasktracker-config created
+       Service      dso202-dev  tasktracker-backend         Synced     Healthy            service/tasktracker-backend created
+       Service      dso202-dev  tasktracker-db              Synced     Healthy            service/tasktracker-db created
+       Service      dso202-dev  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend created
+apps   StatefulSet  dso202-dev  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-dev  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend created
+apps   Deployment   dso202-dev  tasktracker-frontend        Synced     Healthy            deployment.apps/tasktracker-frontend created
+batch  Job          dso202-dev  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+```
+
+### 5.5 CRUD cycle in dev (http://localhost:30080)
+
+Driven through the UI with Playwright (headless Chromium). After each step
+the script waits for the API response and reads `/api/tasks` back:
+
+```console
+$ node crud.js http://localhost:30080
+status pill: backend + db online
+before: GET /api/tasks -> HTTP 200, matching "Task 5 CRUD check": []
+CREATE: POST /api/tasks -> HTTP 201
+after create: GET /api/tasks -> HTTP 200, matching "Task 5 CRUD check": [{"id":4,"title":"Task 5 CRUD check","description":"created by Playwright through the dev frontend","status":"pending","created_at":"2026-11-27T16:53:42.315Z"}]
+READ: after reload the entry shows title="Task 5 CRUD check" desc="created by Playwright through the dev frontend" status="pending"
+UPDATE: PUT /api/tasks/4 -> HTTP 200
+after update: GET /api/tasks -> HTTP 200, matching "Task 5 CRUD check": [{"id":4,"title":"Task 5 CRUD check","description":"created by Playwright through the dev frontend","status":"done","created_at":"2026-11-27T16:53:42.315Z"}]
+DELETE: DELETE /api/tasks/4 -> HTTP 204
+after delete: GET /api/tasks -> HTTP 200, matching "Task 5 CRUD check": []
+CRUD cycle complete
+```
+
+| Step | Screenshot |
+|---|---|
+| Create | ![create](screenshots/task5-crud-create.png) |
+| Read (after a page reload, so the data comes from the database) | ![read](screenshots/task5-crud-read.png) |
+| Update (status pending → done) | ![update](screenshots/task5-crud-update.png) |
+| Delete | ![delete](screenshots/task5-crud-delete.png) |
+
+### 5.6 tasktracker-dev resource tree
+
+![tasktracker-dev resource tree: Healthy, Synced to main (bc90220); ConfigMaps, Services, Deployments, the StatefulSet and the PostSync smoke-test Job](screenshots/task5-dev-tree.png)
+
+### 5.7 Staging, and the root before and after the first staging sync (step 5)
+
+**Before the first staging sync:**
+
+```console
+$ kubectl get applications -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+platform-dev          Synced        Healthy
+platform-staging      Synced        Healthy
+root                  Synced        Healthy
+sealed-secrets        Synced        Healthy
+tasktracker-dev       Synced        Healthy
+tasktracker-staging   OutOfSync     Missing
+```
+
+```console
+$ argocd app get tasktracker-staging
+Name:               argocd/tasktracker-staging
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-staging
+URL:                https://localhost:8443/applications/tasktracker-staging
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           v1.0.0
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/staging/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Manual
+Sync Status:        OutOfSync from v1.0.0 (c72c368)
+Health Status:      Missing
+
+GROUP  KIND         NAMESPACE       NAME                        STATUS     HEALTH   HOOK  MESSAGE
+       ConfigMap    dso202-staging  tasktracker-config          OutOfSync  Missing        
+       ConfigMap    dso202-staging  tasktracker-frontend-nginx  OutOfSync  Missing        
+       Service      dso202-staging  tasktracker-backend         OutOfSync  Missing        
+       Service      dso202-staging  tasktracker-db              OutOfSync  Missing        
+       Service      dso202-staging  tasktracker-frontend        OutOfSync  Missing        
+apps   Deployment   dso202-staging  tasktracker-backend         OutOfSync  Missing        
+apps   Deployment   dso202-staging  tasktracker-frontend        OutOfSync  Missing        
+apps   StatefulSet  dso202-staging  tasktracker-db              OutOfSync  Missing        
+```
+
+```console
+$ argocd app get root
+Name:               argocd/root
+Project:            platform
+Server:             https://kubernetes.default.svc
+Namespace:          argocd
+URL:                https://localhost:8443/applications/root
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           main
+  Path:             argocd
+SyncWindow:         Sync Allowed
+Sync Policy:        Automated (Prune)
+Sync Status:        Synced to main (bc90220)
+Health Status:      Healthy
+
+GROUP        KIND         NAMESPACE  NAME                 STATUS  HEALTH   HOOK  MESSAGE
+argoproj.io  AppProject   argocd     dso202               Synced                 appproject.argoproj.io/dso202 unchanged
+argoproj.io  Application  argocd     sealed-secrets       Synced  Healthy        application.argoproj.io/sealed-secrets unchanged
+argoproj.io  Application  argocd     platform-dev         Synced  Healthy        application.argoproj.io/platform-dev unchanged
+argoproj.io  Application  argocd     platform-staging     Synced  Healthy        application.argoproj.io/platform-staging unchanged
+argoproj.io  Application  argocd     tasktracker-staging  Synced  Missing        application.argoproj.io/tasktracker-staging created
+argoproj.io  Application  argocd     tasktracker-dev      Synced  Healthy        application.argoproj.io/tasktracker-dev created
+```
+
+The root is Synced and Healthy. Its child `tasktracker-staging` is listed as
+`Synced` (the Application object matches `argocd/`), with health `Missing`
+(nothing has been deployed). The brief expects the never-synced child to stop
+the root being Healthy. On this cluster the root's own health stayed
+`Healthy`: Argo CD did not let a child's `Missing` health lower the parent's
+health. Only `Degraded` or `Progressing` children did that, as the watch in
+5.4 shows (`root Synced Progressing` while `tasktracker-dev` was
+Progressing).
+
+**First staging sync (manual):**
+
+```console
+$ argocd app sync tasktracker-staging
+Name:               argocd/tasktracker-staging
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-staging
+URL:                https://localhost:8443/applications/tasktracker-staging
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           v1.0.0
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/staging/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Manual
+Sync Status:        Synced to v1.0.0 (c72c368)
+Health Status:      Healthy
+
+Operation:          Sync
+Sync Revision:      c72c3681904a98e0de8614f081f32bab1643cf93
+Phase:              Succeeded
+Start:              2026-11-27 22:51:32 +0600 +06
+Finished:           2026-11-27 22:52:50 +0600 +06
+Duration:           1m18s
+Message:            successfully synced (no more tasks)
+
+GROUP  KIND         NAMESPACE       NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-staging  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx created
+       ConfigMap    dso202-staging  tasktracker-config          Synced                        configmap/tasktracker-config created
+       Service      dso202-staging  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend created
+       Service      dso202-staging  tasktracker-backend         Synced     Healthy            service/tasktracker-backend created
+       Service      dso202-staging  tasktracker-db              Synced     Healthy            service/tasktracker-db created
+apps   StatefulSet  dso202-staging  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-staging  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend created
+apps   Deployment   dso202-staging  tasktracker-frontend        Synced     Healthy            deployment.apps/tasktracker-frontend created
+batch  Job          dso202-staging  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+```
+
+**After the first staging sync:**
+
+```console
+$ kubectl get applications -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+platform-dev          Synced        Healthy
+platform-staging      Synced        Healthy
+root                  Synced        Healthy
+sealed-secrets        Synced        Healthy
+tasktracker-dev       Synced        Healthy
+tasktracker-staging   Synced        Healthy
+```
+
+```console
+$ argocd app get root
+Name:               argocd/root
+Project:            platform
+Server:             https://kubernetes.default.svc
+Namespace:          argocd
+URL:                https://localhost:8443/applications/root
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           main
+  Path:             argocd
+SyncWindow:         Sync Allowed
+Sync Policy:        Automated (Prune)
+Sync Status:        Synced to main (bc90220)
+Health Status:      Healthy
+
+GROUP        KIND         NAMESPACE  NAME                 STATUS  HEALTH   HOOK  MESSAGE
+argoproj.io  AppProject   argocd     dso202               Synced                 appproject.argoproj.io/dso202 unchanged
+argoproj.io  Application  argocd     sealed-secrets       Synced  Healthy        application.argoproj.io/sealed-secrets unchanged
+argoproj.io  Application  argocd     platform-dev         Synced  Healthy        application.argoproj.io/platform-dev unchanged
+argoproj.io  Application  argocd     platform-staging     Synced  Healthy        application.argoproj.io/platform-staging unchanged
+argoproj.io  Application  argocd     tasktracker-staging  Synced  Healthy        application.argoproj.io/tasktracker-staging created
+argoproj.io  Application  argocd     tasktracker-dev      Synced  Healthy        application.argoproj.io/tasktracker-dev created
+```
+
+```console
+$ kubectl logs job/tasktracker-smoke-test -n dso202-staging
+[{"id":1,"title":"Set up kind cluster","description":"Bring up the local cluster from Practical 1","status":"done","created_at":"2026-11-27T16:52:00.497Z"},{"id":2,"title":"Write namespace manifest","description":"One namespace for all assignment resources","status":"in_progress","created_at":"2026-11-27T16:52:00.497Z"},{"id":3,"title":"Wire ConfigMap and Secret","description":"DB_* and POSTGRES_* must carry matching values","status":"pending","created_at":"2026-11-27T16:52:00.497Z"}]
+```
+
+```console
+$ kubectl get svc -n dso202-staging
+NAME                   TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)          AGE
+tasktracker-backend    ClusterIP   10.96.173.57    <none>        8080/TCP         89s
+tasktracker-db         ClusterIP   None            <none>        5432/TCP         89s
+tasktracker-frontend   NodePort    10.96.204.226   <none>        8080:30081/TCP   89s
+```
+
+The root is Synced and Healthy, and now every child, including
+`tasktracker-staging`, is Healthy. Staging is reached with a port-forward
+(NodePort 30081 is deliberately not mapped to the host):
+
+```console
+$ kubectl port-forward -n dso202-staging svc/tasktracker-frontend 8081:8080
+Forwarding from 127.0.0.1:8081 -> 8080
+$ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8081/
+200
+$ curl -s http://localhost:8081/api/status
+{"status":"ok","db":"connected"}
+```
+
+![tasktracker-staging resource tree after the first sync: Healthy, Synced to v1.0.0 (c72c368), auto sync not enabled](screenshots/task5-staging-after-sync.png)
+
+![Applications page: all six Applications Synced and Healthy](screenshots/task5-apps-list.png)
+
+Written answer Q3 is in README.md (draft).
