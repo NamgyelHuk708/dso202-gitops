@@ -15,6 +15,8 @@ Recorded 2026-11-27.
 
 ### 1.1 Tool check (brief section 3.2)
 
+Re-run after the cluster was created; every command exits 0.
+
 ```console
 $ docker version --format '{{.Server.Version}}'
 27.4.0
@@ -43,17 +45,19 @@ git version 2.34.1
 
 ```console
 $ argocd version --client
-environment: line 90: argocd: command not found
+argocd: v3.5.6+c2b1e30
+  BuildDate: 2026-10-20T19:01:52Z
+  GitCommit: c2b1e3017e2cec86b122172e861dcd026453ae44
+  GitTreeState: clean
+  GoVersion: go1.26.10
+  Compiler: gc
+  Platform: linux/amd64
 ```
 
 ```console
 $ kubeseal --version
-environment: line 90: kubeseal: command not found
+kubeseal version: 0.40.0
 ```
-
-> **PENDING:** `argocd` (v3.5.6) and `kubeseal` (v0.40.0) are not installed
-> yet. Re-run the two commands above after installing them and replace these
-> two blocks with the output.
 
 ```console
 $ helm repo add sealed-secrets https://bitnami.github.io/sealed-secrets
@@ -61,9 +65,12 @@ $ helm repo add sealed-secrets https://bitnami.github.io/sealed-secrets
 ```
 
 ```console
-$ helm repo update sealed-secrets
+$ helm repo update
 Hang tight while we grab the latest from your chart repositories...
+...Successfully got an update from the "podinfo" chart repository
+...Successfully got an update from the "kong" chart repository
 ...Successfully got an update from the "sealed-secrets" chart repository
+...Successfully got an update from the "hashicorp" chart repository
 Update Complete. ⎈Happy Helming!⎈
 ```
 
@@ -146,11 +153,56 @@ StatefulSet and Job, and `ServiceAccount` can be dropped from Listing 8.
 
 ### 1.5 kind cluster
 
+The earlier cluster (`dso202-p4`) had already been deleted, so nothing was
+holding host port 30080:
+
 ```console
 $ kind get clusters
-dso202-p4
+No kind clusters found.
 ```
 
-> **PENDING:** `kind create cluster --name dso202-gitops --config cluster/kind-cluster.yaml`,
-> `kubectl config current-context`, `kubectl get nodes` and the
-> `docker ps --filter name=dso202-gitops` port mapping.
+`cluster/kind-cluster.yaml` uses the single-node fallback (brief section 3.3):
+one control-plane node runs everything, and host port 30080 maps to NodePort
+30080 on it.
+
+```console
+$ kind create cluster --name dso202-gitops --config cluster/kind-cluster.yaml
+Creating cluster "dso202-gitops" ...
+ ✓ Ensuring node image (kindest/node:v1.36.1) 🖼
+ ✓ Preparing nodes 📦
+ ✓ Writing configuration 📜
+ ✓ Starting control-plane 🕹️
+ ✓ Installing CNI 🔌
+ ✓ Installing StorageClass 💾
+Set kubectl context to "kind-dso202-gitops"
+```
+
+```console
+$ kind get clusters
+dso202-gitops
+```
+
+```console
+$ kubectl config current-context
+kind-dso202-gitops
+```
+
+```console
+$ kubectl get nodes
+NAME            STATUS   ROLES           AGE   VERSION
+control-plane   Ready    control-plane   22s   v1.36.1
+```
+
+```console
+$ docker ps --filter name=dso202-gitops --format '{{.Names}}   {{.Ports}}'
+dso202-gitops-control-plane   127.0.0.1:30080->30080/tcp, 127.0.0.1:35761->6443/tcp
+```
+
+Host port 30080 is mapped on `dso202-gitops-control-plane`.
+
+### 1.6 Platform RBAC change
+
+The Assignment 2 viewer Role (`namespace-viewer`) granted get/list/watch on
+`secrets`. It was removed in `platform/dev/rbac.yaml` and
+`platform/staging/rbac.yaml`: in these namespaces it would let a read-only
+identity read `tasktracker-credentials` back in plain text.
