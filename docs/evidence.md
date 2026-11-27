@@ -343,3 +343,137 @@ argocd-server: v3.5.6
 ![Argo CD UI, signed in as admin](screenshots/task2-argocd-ui.png)
 
 The Applications page, empty until Task 3 creates the root Application.
+
+## Task 3
+
+Recorded 2026-11-27.
+
+### 3.1 Whitelist compared with the chart's kinds (step 1)
+
+Kinds rendered by the chart, unchanged since Task 1 (section 1.4), same for
+both environments:
+
+```console
+$ helm template tasktracker charts/tasktracker -f environments/dev/values.yaml | grep '^kind:' | sort | uniq -c
+      2 kind: ConfigMap
+      2 kind: Deployment
+      3 kind: Service
+      1 kind: StatefulSet
+$ helm template tasktracker charts/tasktracker -f environments/staging/values.yaml | grep '^kind:' | sort | uniq -c
+      2 kind: ConfigMap
+      2 kind: Deployment
+      3 kind: Service
+      1 kind: StatefulSet
+```
+
+| Kind | Rendered by the chart | Listing 8 (original) | `argocd/projects/dso202.yaml` (final) |
+|---|---|---|---|
+| `apps/Deployment` | yes (backend, frontend) | yes | yes |
+| `apps/StatefulSet` | yes (db) | yes | yes |
+| `/Service` | yes (db, backend, frontend) | yes | yes |
+| `/ConfigMap` | yes (app config, nginx proxy) | yes | yes |
+| `batch/Job` | from Task 5 (smoke-test hook) | yes | yes |
+| `/ServiceAccount` | **no** | yes | **removed** |
+
+The chart renders no ServiceAccount, so it was removed. The
+`readonly-viewer` ServiceAccount is in `platform/<env>/rbac.yaml` and
+belongs to the platform project. Nothing was added: the database PVC comes
+from `volumeClaimTemplates` and is created by the StatefulSet controller, not
+by Argo CD. Namespace, ResourceQuota, LimitRange, Role, RoleBinding and
+SealedSecret are absent. The whitelist as it is in the cluster:
+
+```console
+$ kubectl get appproject dso202 -n argocd -o jsonpath='{range .spec.namespaceResourceWhitelist[*]}{.group}/{.kind}{"\n"}{end}'
+apps/Deployment
+apps/StatefulSet
+/Service
+/ConfigMap
+batch/Job
+$ kubectl get appproject dso202 -n argocd -o jsonpath='{.spec.clusterResourceWhitelist}'
+[]
+```
+
+### 3.2 Pushed before the root was applied (step 3)
+
+```console
+$ git push origin main
+   d295ae7..7ce3b4b  main -> main
+$ git ls-remote origin refs/heads/main
+7ce3b4bed6aab2753f6408f2d3a5b721cc349842	refs/heads/main
+```
+
+### 3.3 Bootstrap (step 4)
+
+```console
+$ kubectl apply -f bootstrap/root
+appproject.argoproj.io/platform created
+Warning: metadata.finalizers: "resources-finalizer.argocd.argoproj.io": prefer a domain-qualified finalizer name including a path (/) to avoid accidental conflicts with other finalizer writers
+application.argoproj.io/root created
+```
+
+The warning is about the name of Argo CD's own finalizer, which Listing 7
+uses as written. This is the last Argo CD object created by hand.
+
+### 3.4 Result (step 5)
+
+```console
+$ kubectl get appproject,application -n argocd
+NAME                              AGE
+appproject.argoproj.io/default    25m
+appproject.argoproj.io/dso202     6s
+appproject.argoproj.io/platform   10s
+
+NAME                           SYNC STATUS   HEALTH STATUS
+application.argoproj.io/root   Synced        Healthy
+```
+
+```console
+$ argocd app get root
+Name:               argocd/root
+Project:            platform
+Server:             https://kubernetes.default.svc
+Namespace:          argocd
+URL:                https://localhost:8443/applications/root
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           main
+  Path:             argocd
+SyncWindow:         Sync Allowed
+Sync Policy:        Automated (Prune)
+Sync Status:        Synced to main (7ce3b4b)
+Health Status:      Healthy
+
+GROUP        KIND        NAMESPACE  NAME    STATUS  HEALTH  HOOK  MESSAGE
+argoproj.io  AppProject  argocd     dso202  Synced                appproject.argoproj.io/dso202 unchanged
+```
+
+```console
+$ argocd proj get dso202
+Name:                        dso202
+Description:                 Task Tracker workloads for the dev and staging environments
+Destinations:                https://kubernetes.default.svc,dso202-dev
+                             https://kubernetes.default.svc,dso202-staging
+Repositories:                https://github.com/NamgyelHuk708/dso202-gitops.git
+Source Namespaces:           <none>
+Scoped Repositories:         <none>
+Allowed Cluster Resources:   <none>
+Scoped Clusters:             <none>
+Denied Namespaced Resources: <none>
+Signature keys:              <none>
+Orphaned Resources:          disabled
+```
+
+`dso202` was created by the root, not by hand: it is a row in the resource
+list of `argocd app get root`, and Argo CD's tracking annotation names the
+root as its owner:
+
+```console
+$ kubectl get appproject dso202 -n argocd -o jsonpath='{.metadata.annotations.argocd\.argoproj\.io/tracking-id}'
+root:argoproj.io/AppProject:argocd/dso202
+```
+
+### 3.5 Root Application resource tree
+
+![Root Application resource tree: root, Healthy and Synced to main (7ce3b4b), with one child, the dso202 AppProject](screenshots/task3-root-tree.png)
+
+Written answer Q1 is in README.md (draft).
