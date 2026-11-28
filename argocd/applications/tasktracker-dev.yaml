@@ -5,6 +5,10 @@
 #               4.3.3 (health checks); Unit III 3.2 (Helm)
 # Purpose     : Deploys the Task Tracker Helm chart to the dev environment.
 #               Dev follows the tip of main and heals itself automatically.
+# Task 10     : Two sources (Unit IV 4.3.1, multi-source Applications): the
+#               chart is one source, the values file is read from a second,
+#               referenced source. Both point at main in this repository, so
+#               the rendered manifests are identical to the single-source form.
 # =============================================================================
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -22,19 +26,27 @@ metadata:
 spec:
   project: dso202
 
-  source:
-    repoURL: https://github.com/NamgyelHuk708/dso202-gitops.git
-    # Dev tracks a moving reference: every merge to main is deployed.
-    targetRevision: main
-    path: charts/tasktracker
-    helm:
-      # Fixed release name, so that object names are identical in every
-      # environment; the namespace is what distinguishes them.
-      releaseName: tasktracker
-      # Paths are relative to the chart directory (charts/tasktracker), so two
-      # levels up reaches the repository root.
-      valueFiles:
-        - ../../environments/dev/values.yaml
+  # 'sources' replaces 'source'; the two may not appear together.
+  sources:
+    # Source 1: the chart.
+    - repoURL: https://github.com/NamgyelHuk708/dso202-gitops.git
+      # Dev tracks a moving reference: every merge to main is deployed.
+      targetRevision: main
+      path: charts/tasktracker
+      helm:
+        # Fixed release name, so that object names are identical in every
+        # environment; the namespace is what distinguishes them.
+        releaseName: tasktracker
+        # $values is the root of the source with 'ref: values' below, so this
+        # path is relative to the repository root (no more ../../).
+        valueFiles:
+          - $values/environments/dev/values.yaml
+    # Source 2: only a reference for $values. It has no path, so it renders
+    # nothing itself. Its revision could differ from the chart's, e.g. a
+    # chart pinned to a tag with values following a branch.
+    - repoURL: https://github.com/NamgyelHuk708/dso202-gitops.git
+      targetRevision: main
+      ref: values
 
   destination:
     server: https://kubernetes.default.svc
