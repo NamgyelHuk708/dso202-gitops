@@ -2568,3 +2568,76 @@ right or wrong. Times are local (+06:00).
 `kubectl scale --replicas=3`, Argo CD's self-heal on `tasktracker-dev` will
 set the backend Deployment back to 1 replica (the value rendered from Git),
 so the two extra Pods appear only briefly and are then terminated.
+
+**Commands and observation.** The watches started at 15:10:33, before the
+change (prediction committed at 15:10:23 as `f57d18d`).
+
+```console
+$ kubectl get deployment -n dso202-dev
+NAME                   READY   UP-TO-DATE   AVAILABLE   AGE
+tasktracker-backend    1/1     1            1           16h
+tasktracker-frontend   1/1     1            1           16h
+$ kubectl scale deployment/tasktracker-backend -n dso202-dev --replicas=3     # at 15:10:37
+deployment.apps/tasktracker-backend scaled
+```
+
+`kubectl get deployment/tasktracker-backend -n dso202-dev -w` (timestamped):
+
+```console
+15:10:33  NAME                  READY   UP-TO-DATE   AVAILABLE   AGE
+15:10:33  tasktracker-backend   1/1     1            1           16h
+15:10:37  tasktracker-backend   1/3     1            1           16h
+15:10:37  tasktracker-backend   1/3     1            1           16h
+15:10:37  tasktracker-backend   1/3     1            1           16h
+15:10:37  tasktracker-backend   1/3     3            1           16h
+15:10:37  tasktracker-backend   1/1     3            1           16h
+15:10:37  tasktracker-backend   1/1     3            1           16h
+15:10:37  tasktracker-backend   1/1     3            1           16h
+15:10:37  tasktracker-backend   1/1     1            1           16h
+15:11:08  tasktracker-backend   1/1     1            1           16h
+15:11:08  tasktracker-backend   1/1     1            1           16h
+```
+
+`kubectl get pods -n dso202-dev -l app.kubernetes.io/component=backend -w --output-watch-events` (timestamped, repeated lines removed):
+
+```console
+15:10:33  EVENT      NAME                                   READY   STATUS    RESTARTS   AGE
+15:10:33  ADDED      tasktracker-backend-8497749955-lx7zj   1/1     Running   0          5m32s
+15:10:37  ADDED      tasktracker-backend-8497749955-nmdqd   0/1     Pending   0          0s
+15:10:37  MODIFIED   tasktracker-backend-8497749955-nmdqd   0/1     Pending   0          0s
+15:10:37  ADDED      tasktracker-backend-8497749955-5js8m   0/1     Pending   0          0s
+15:10:37  MODIFIED   tasktracker-backend-8497749955-5js8m   0/1     Pending   0          0s
+15:10:37  MODIFIED   tasktracker-backend-8497749955-nmdqd   0/1     ContainerCreating   0          0s
+15:10:37  MODIFIED   tasktracker-backend-8497749955-5js8m   0/1     ContainerCreating   0          0s
+15:10:37  MODIFIED   tasktracker-backend-8497749955-5js8m   0/1     Terminating         0          0s
+15:10:37  MODIFIED   tasktracker-backend-8497749955-nmdqd   0/1     Terminating         0          0s
+15:10:58  MODIFIED   tasktracker-backend-8497749955-nmdqd   1/1     Terminating         0          21s
+15:10:58  MODIFIED   tasktracker-backend-8497749955-5js8m   1/1     Terminating         0          21s
+15:11:08  MODIFIED   tasktracker-backend-8497749955-nmdqd   0/1     Error               0          31s
+15:11:08  MODIFIED   tasktracker-backend-8497749955-5js8m   0/1     Error               0          31s
+15:11:08  DELETED    tasktracker-backend-8497749955-5js8m   0/1     Error               0          31s
+15:11:08  DELETED    tasktracker-backend-8497749955-nmdqd   0/1     Error               0          31s
+```
+
+```console
+$ kubectl get application tasktracker-dev -n argocd -o jsonpath='{.status.sync.status}/{.status.health.status}  lastOp: {.status.operationState.operation.initiatedBy} {.status.operationState.phase} {.status.operationState.message} at {.status.operationState.finishedAt}'
+Synced/Healthy  lastOp: {"automated":true} Succeeded successfully synced (all tasks run) at 2026-11-28T09:10:37Z
+$ kubectl get deployment -n dso202-dev
+NAME                   READY   UP-TO-DATE   AVAILABLE   AGE
+tasktracker-backend    1/1     1            1           16h
+tasktracker-frontend   1/1     1            1           16h
+```
+
+The desired replica count went 1 → 3 → 1 within the same second (15:10:37).
+Argo CD's automated sync (09:10:37Z) wrote `replicas: 1` back. The two extra
+Pods were stopped while still `ContainerCreating` and deleted at 15:11:08,
+when their grace period ended.
+
+**Conclusion:** The prediction held, and the revert came even faster than
+"a few seconds". `syncPolicy.automated.selfHeal: true` on `tasktracker-dev`
+(Listing 14) makes Argo CD treat any difference between the live Deployment
+and Git as drift and re-apply Git at once (principle 4, continuously
+reconciled; Git, principle 1, stays the desired state).
+
+**Restore:** nothing to do. Self-heal had already restored 1/1, and
+`tasktracker-dev` is Synced and Healthy.
