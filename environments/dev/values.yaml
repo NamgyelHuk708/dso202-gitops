@@ -25,7 +25,10 @@ images:
   database:
     tag: "1.0"
   backend:
-    tag: "1.0"
+    # Release 1.1 again (Task 7, Part B, fix-forward), self-built image (README,
+    # "Release images"): the repository changes together with the tag.
+    repository: namgyelhuk708/dso202-backend
+    tag: "1.1"
   frontend:
     # Release 1.1 (Task 7, Part A). The tutor-issued 1.1 tag was never
     # published, so 1.1 comes from the self-built image (README, "Release
@@ -37,6 +40,13 @@ images:
 # The database is a StatefulSet fixed at one replica by the chart.
 backend:
   replicaCount: 1
+  # Backend 1.1 refuses to start without this setting. Its log said:
+  #   [config] FATAL: backend 1.1 requires environment variable
+  #   CONFIG_LOADER_VERSION=2 (got: '<unset>'); refusing to start
+  # Supplied as a value, not a template change (contract C2).
+  extraEnv:
+    - name: CONFIG_LOADER_VERSION
+      value: "2"
 
 frontend:
   replicaCount: 1
