@@ -2649,3 +2649,119 @@ so after `kubectl scale --replicas=3` the backend stays at 3 replicas, and
 `argocd app get` shows `tasktracker-staging` as OutOfSync with
 `argocd app diff` showing `replicas: 1` (Git) against `3` (live), until
 `argocd app sync` restores 1.
+
+**Commands and observation.** The watch started at 15:13:05, before the
+change (prediction committed at 15:12:54 as `bae1a59`).
+
+```console
+$ kubectl scale deployment/tasktracker-backend -n dso202-staging --replicas=3     # at 15:13:07
+deployment.apps/tasktracker-backend scaled
+```
+
+`kubectl get deployment/tasktracker-backend -n dso202-staging -w` (timestamped, repeated lines removed):
+
+```console
+15:13:05  NAME                  READY   UP-TO-DATE   AVAILABLE   AGE
+15:13:05  tasktracker-backend   1/1     1            1           16h
+15:13:07  tasktracker-backend   1/3     1            1           16h
+15:13:07  tasktracker-backend   1/3     3            1           16h
+15:13:28  tasktracker-backend   2/3     3            2           16h
+15:13:29  tasktracker-backend   3/3     3            3           16h
+15:14:49  tasktracker-backend   3/1     3            3           16h
+15:14:50  tasktracker-backend   1/1     1            1           16h
+```
+
+```console
+# at 15:13:36
+$ kubectl get deployment -n dso202-staging
+NAME                   READY   UP-TO-DATE   AVAILABLE   AGE
+tasktracker-backend    3/3     3            3           16h
+tasktracker-frontend   1/1     1            1           16h
+(exit code 0)
+
+$ argocd app get tasktracker-staging
+Name:               argocd/tasktracker-staging
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-staging
+URL:                https://localhost:8443/applications/tasktracker-staging
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           v1.2.0
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/staging/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Manual
+Sync Status:        OutOfSync from v1.2.0 (ae71687)
+Health Status:      Healthy
+
+GROUP  KIND         NAMESPACE       NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-staging  tasktracker-config          Synced                        configmap/tasktracker-config unchanged
+       ConfigMap    dso202-staging  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx unchanged
+       Service      dso202-staging  tasktracker-db              Synced     Healthy            service/tasktracker-db unchanged
+       Service      dso202-staging  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend unchanged
+       Service      dso202-staging  tasktracker-backend         Synced     Healthy            service/tasktracker-backend unchanged
+apps   StatefulSet  dso202-staging  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-staging  tasktracker-backend         OutOfSync  Healthy            deployment.apps/tasktracker-backend configured
+apps   Deployment   dso202-staging  tasktracker-frontend        Synced     Healthy            deployment.apps/tasktracker-frontend unchanged
+batch  Job          dso202-staging  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+(exit code 0)
+
+$ argocd app diff tasktracker-staging
+
+===== apps/Deployment dso202-staging/tasktracker-backend ======
+167c167
+<   replicas: 3
+---
+>   replicas: 1
+(exit code 1)
+```
+
+(`argocd app diff` exits 1 when it finds a difference.)
+
+![tasktracker-staging OutOfSync from v1.2.0, auto sync not enabled; backend Deployment OutOfSync with three Pods](screenshots/task8-drill2-outofsync.png)
+
+Still drifted 93 s after the change, with nothing reverting it:
+
+```console
+# at 15:14:41, 93 s after the scale
+$ kubectl get deployment tasktracker-backend -n dso202-staging
+NAME                  READY   UP-TO-DATE   AVAILABLE   AGE
+tasktracker-backend   3/3     3            3           16h
+$ kubectl get application tasktracker-staging -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+tasktracker-staging   OutOfSync     Healthy
+```
+
+**Conclusion:** The prediction held. `tasktracker-staging` has no
+`syncPolicy.automated` block (Listing 15), so Argo CD still compares the live
+state with Git continuously and reports the drift: OutOfSync, with
+`argocd app diff` showing exactly `replicas: 3` against `1`. It never writes
+anything until a person syncs. Detection is continuous (principle 4);
+correction in staging is a deliberate human step, the same gate that
+promotions go through.
+
+**Restore:**
+
+```console
+$ argocd app sync tasktracker-staging     # at 15:14:46
+Sync Status:        Synced to v1.2.0 (ae71687)
+Health Status:      Healthy
+Phase:              Succeeded
+Duration:           12s
+Message:            successfully synced (no more tasks)
+       Service      dso202-staging  tasktracker-backend         Synced     Healthy            service/tasktracker-backend unchanged
+apps   Deployment   dso202-staging  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend configured
+batch  Job          dso202-staging  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+$ kubectl get deployment -n dso202-staging
+NAME                   READY   UP-TO-DATE   AVAILABLE   AGE
+tasktracker-backend    1/1     1            1           16h
+tasktracker-frontend   1/1     1            1           16h
+$ kubectl get application tasktracker-staging -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+tasktracker-staging   Synced        Healthy
+$ curl -s -o /dev/null -w "%{http_code}" http://localhost:8081/   # after restarting the port-forward
+200
+```
+
+The 8081 port-forward was restarted after the sync.
