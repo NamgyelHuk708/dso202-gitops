@@ -1544,3 +1544,377 @@ docker.io/sarojsanyasi/dso202-backend           1.0                  f0dc44e65e5
 docker.io/sarojsanyasi/dso202-db                1.0                  5c64c4cb287f5       294MB
 docker.io/sarojsanyasi/dso202-frontend          1.0                  a66ea22384e99       81MB
 ```
+
+
+## Task 7 Part A
+
+Recorded 2026-11-28. Every change went through a branch and a pull request,
+squash-merged with `gh pr merge --squash --delete-branch`. Times are local
+(+06:00); Kubernetes event times are UTC.
+
+### 7A.1 Frontend 1.1 to dev (PR #2)
+
+Branch `release/frontend-1.1`: `images.frontend` set to
+`namgyelhuk708/dso202-frontend:1.1` (repository and tag, see README "Release
+images") in both `environments/dev/values.yaml` and
+`environments/staging/values.yaml`. `helm lint` was clean for both, and the
+only rendered difference was the frontend image. Merged at 14:46:10 as
+`cdb08cc`.
+
+Dev rolled within a minute, without any manual step. (The timestamped Pod
+watch that was running lost its columns to a formatting mistake, so the
+sequence below comes from the Kubernetes events, which keep the same
+times.)
+
+```console
+$ kubectl get events -n dso202-dev --sort-by=.lastTimestamp   # since the merge (14:46:10), frontend and smoke test
+LAST SEEN              REASON              OBJECT         NAME                                    MESSAGE
+2026-11-28T08:46:27Z   SuccessfulCreate    ReplicaSet     tasktracker-frontend-598ff64f97         Created pod: tasktracker-frontend-598ff64f97-l42zq
+2026-11-28T08:46:27Z   ScalingReplicaSet   Deployment     tasktracker-frontend                    Scaled up replica set tasktracker-frontend-598ff64f97 from 0 to 1
+2026-11-28T08:46:27Z   Scheduled           Pod            tasktracker-frontend-598ff64f97-l42zq   Successfully assigned dso202-dev/tasktracker-frontend-598ff64f97-l42zq to control-plane
+2026-11-28T08:46:28Z   Pulled              Pod            tasktracker-frontend-598ff64f97-l42zq   Container image "namgyelhuk708/dso202-frontend:1.1" already present on machine and can be accessed by 
+2026-11-28T08:46:28Z   Created             Pod            tasktracker-frontend-598ff64f97-l42zq   Container created
+2026-11-28T08:46:28Z   Started             Pod            tasktracker-frontend-598ff64f97-l42zq   Container started
+2026-11-28T08:46:40Z   Killing             Pod            tasktracker-frontend-d5b8bf677-fzm5n    Stopping container frontend
+2026-11-28T08:46:40Z   SuccessfulDelete    ReplicaSet     tasktracker-frontend-d5b8bf677          Deleted pod: tasktracker-frontend-d5b8bf677-fzm5n
+2026-11-28T08:46:40Z   ScalingReplicaSet   Deployment     tasktracker-frontend                    Scaled down replica set tasktracker-frontend-d5b8bf677 from 1 to 0
+2026-11-28T08:46:40Z   Scheduled           Pod            tasktracker-smoke-test-2v87r            Successfully assigned dso202-dev/tasktracker-smoke-test-2v87r to control-plane
+2026-11-28T08:46:40Z   SuccessfulCreate    Job            tasktracker-smoke-test                  Created pod: tasktracker-smoke-test-2v87r
+2026-11-28T08:46:43Z   Pulled              Pod            tasktracker-smoke-test-2v87r            Container image "busybox:1.37" already present on machine and can be accessed by the pod
+2026-11-28T08:46:43Z   Created             Pod            tasktracker-smoke-test-2v87r            Container created
+2026-11-28T08:46:43Z   Started             Pod            tasktracker-smoke-test-2v87r            Container started
+2026-11-28T08:46:46Z   Completed           Job            tasktracker-smoke-test                  Job completed
+```
+
+```console
+$ kubectl get rs -n dso202-dev -l app.kubernetes.io/component=frontend -o custom-columns=NAME:.metadata.name,DESIRED:.spec.replicas,READY:.status.readyReplicas,IMAGE:.spec.template.spec.containers[0].image
+NAME                              DESIRED   READY    IMAGE
+tasktracker-frontend-598ff64f97   1         1        namgyelhuk708/dso202-frontend:1.1
+tasktracker-frontend-d5b8bf677    0         <none>   sarojsanyasi/dso202-frontend:1.0
+```
+
+```console
+$ kubectl get pods -n dso202-dev -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,IMAGE:.spec.containers[0].image,CREATED:.metadata.creationTimestamp
+NAME                                    STATUS      IMAGE                               CREATED
+tasktracker-backend-584654f6c8-jk6xv    Running     sarojsanyasi/dso202-backend:1.0     2026-11-27T16:50:21Z
+tasktracker-db-0                        Running     sarojsanyasi/dso202-db:1.0          2026-11-27T16:49:54Z
+tasktracker-frontend-598ff64f97-l42zq   Running     namgyelhuk708/dso202-frontend:1.1   2026-11-28T08:46:27Z
+tasktracker-smoke-test-2v87r            Succeeded   busybox:1.37                        2026-11-28T08:46:40Z
+```
+
+| Time (local) | Step |
+|---|---|
+| 14:46:10 | PR #2 merged (`cdb08cc`) |
+| 14:46:27 | new frontend Pod created, image `namgyelhuk708/dso202-frontend:1.1` |
+| 14:46:40 | new Pod ready; old 1.0 Pod stopped; PostSync smoke test starts |
+| 14:46:46 | smoke-test Job completed; sync recorded in history |
+
+```console
+$ kubectl get job -n dso202-dev
+NAME                     STATUS     COMPLETIONS   DURATION   AGE
+tasktracker-smoke-test   Complete   1/1           6s         33s
+```
+
+```console
+$ kubectl logs job/tasktracker-smoke-test -n dso202-dev
+[{"id":1,"title":"Set up kind cluster","description":"Bring up the local cluster from Practical 1","status":"done","created_at":"2026-11-27T16:50:22.853Z"},{"id":2,"title":"Write namespace manifest","description":"One namespace for all assignment resources","status":"in_progress","created_at":"2026-11-27T16:50:22.853Z"},{"id":3,"title":"Wire ConfigMap and Secret","description":"DB_* and POSTGRES_* must carry matching values","status":"pending","created_at":"2026-11-27T16:50:22.853Z"}]
+```
+
+```console
+$ argocd app get tasktracker-dev
+Name:               argocd/tasktracker-dev
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-dev
+URL:                https://localhost:8443/applications/tasktracker-dev
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           main
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/dev/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Automated (Prune)
+Sync Status:        Synced to main (cdb08cc)
+Health Status:      Healthy
+
+GROUP  KIND         NAMESPACE   NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-dev  tasktracker-config          Synced                        configmap/tasktracker-config unchanged
+       ConfigMap    dso202-dev  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx unchanged
+       Service      dso202-dev  tasktracker-backend         Synced     Healthy            service/tasktracker-backend unchanged
+       Service      dso202-dev  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend unchanged
+       Service      dso202-dev  tasktracker-db              Synced     Healthy            service/tasktracker-db unchanged
+apps   StatefulSet  dso202-dev  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-dev  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend unchanged
+apps   Deployment   dso202-dev  tasktracker-frontend        Synced     Healthy            deployment.apps/tasktracker-frontend configured
+batch  Job          dso202-dev  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+```
+
+```console
+$ argocd app history tasktracker-dev
+SOURCE  https://github.com/NamgyelHuk708/dso202-gitops.git
+ID      DATE                           REVISION
+0       2026-11-27 22:51:02 +0600 +06  main (bc90220)
+1       2026-11-28 14:46:46 +0600 +06  main (cdb08cc)
+```
+
+```console
+$ argocd app get tasktracker-staging
+Name:               argocd/tasktracker-staging
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-staging
+URL:                https://localhost:8443/applications/tasktracker-staging
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           v1.0.0
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/staging/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Manual
+Sync Status:        Synced to v1.0.0 (c72c368)
+Health Status:      Healthy
+
+GROUP  KIND         NAMESPACE       NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-staging  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx created
+       ConfigMap    dso202-staging  tasktracker-config          Synced                        configmap/tasktracker-config created
+       Service      dso202-staging  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend created
+       Service      dso202-staging  tasktracker-backend         Synced     Healthy            service/tasktracker-backend created
+       Service      dso202-staging  tasktracker-db              Synced     Healthy            service/tasktracker-db created
+apps   StatefulSet  dso202-staging  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-staging  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend created
+apps   Deployment   dso202-staging  tasktracker-frontend        Synced     Healthy            deployment.apps/tasktracker-frontend created
+batch  Job          dso202-staging  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+```
+
+```console
+$ kubectl get deploy tasktracker-frontend -n dso202-staging -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+sarojsanyasi/dso202-frontend:1.0
+```
+
+The dev history has a new entry, `1  main (cdb08cc)`. Staging's values file
+changed in Git, but staging still runs `sarojsanyasi/dso202-frontend:1.0`
+because it reads the tag `v1.0.0`.
+
+Headers, by Playwright:
+
+```console
+http://localhost:30080/ -> h1 = "Field Log v1.1", status pill = "BACKEND + DB ONLINE"
+http://localhost:8081/ -> h1 = "Field Log", status pill = "BACKEND + DB ONLINE"
+```
+
+![Dev at http://localhost:30080 after PR #2: header "Field Log v1.1"](screenshots/task7-dev-frontend-1.1.png)
+
+![Staging at http://localhost:8081 after PR #2: header still "Field Log" (1.0)](screenshots/task7-staging-still-1.0.png)
+
+### 7A.2 Tag v1.1.0
+
+```console
+$ git checkout main && git pull
+cdb08cc Release frontend 1.1 to dev (staging stays on v1.0.0) (#2)
+$ git tag -a v1.1.0 -m "Release: frontend 1.1"
+$ git push origin v1.1.0
+ * [new tag]         v1.1.0 -> v1.1.0
+$ git ls-remote --tags origin
+ec20e5dfbac5ebfc49d18e887bc35855f3d77140	refs/tags/v1.0.0
+c72c3681904a98e0de8614f081f32bab1643cf93	refs/tags/v1.0.0^{}
+ff561ed15af20cec43ed09d94995c3789102f32f	refs/tags/v1.1.0
+cdb08cc64fad52066f92eb6886051911eda8898f	refs/tags/v1.1.0^{}
+$ git show v1.1.0:environments/staging/values.yaml | grep -A6 "  frontend:"
+    # Release 1.1 (Task 7, Part A). The tutor-issued 1.1 tag was never
+    # images"): the repository changes together with the tag.
+    repository: namgyelhuk708/dso202-frontend
+    tag: "1.1"
+```
+
+`v1.1.0` points at `cdb08cc`, the commit dev has been running since 14:46.
+
+### 7A.3 Promotion PR (#3) and staging OutOfSync
+
+Branch `promote/staging-v1.1.0`: `targetRevision: v1.0.0` → `v1.1.0` in
+`argocd/applications/tasktracker-staging.yaml`. Merged at 14:47:52 as
+`dbec60f`. The root applied it to the staging Application by 14:48:18. Staging
+became **OutOfSync** (only the frontend Deployment differs) but deployed
+nothing, because it has no automated sync:
+
+```console
+$ kubectl get applications -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+platform-dev          Synced        Healthy
+platform-staging      Synced        Healthy
+root                  Synced        Healthy
+sealed-secrets        Synced        Healthy
+tasktracker-dev       Synced        Healthy
+tasktracker-staging   OutOfSync     Healthy
+```
+
+```console
+$ argocd app get tasktracker-staging
+Name:               argocd/tasktracker-staging
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-staging
+URL:                https://localhost:8443/applications/tasktracker-staging
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           v1.1.0
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/staging/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Manual
+Sync Status:        OutOfSync from v1.1.0 (cdb08cc)
+Health Status:      Healthy
+
+GROUP  KIND         NAMESPACE       NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-staging  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx created
+       ConfigMap    dso202-staging  tasktracker-config          Synced                        configmap/tasktracker-config created
+       Service      dso202-staging  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend created
+       Service      dso202-staging  tasktracker-backend         Synced     Healthy            service/tasktracker-backend created
+       Service      dso202-staging  tasktracker-db              Synced     Healthy            service/tasktracker-db created
+apps   StatefulSet  dso202-staging  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-staging  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend created
+apps   Deployment   dso202-staging  tasktracker-frontend        OutOfSync  Healthy            deployment.apps/tasktracker-frontend created
+batch  Job          dso202-staging  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+```
+
+```console
+$ kubectl get deploy tasktracker-frontend -n dso202-staging -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+sarojsanyasi/dso202-frontend:1.0
+```
+
+```console
+$ curl -s http://localhost:8081/ | grep '<h1>'
+        <h1>Field&nbsp;Log</h1>
+```
+
+![Argo CD: tasktracker-staging OutOfSync from v1.1.0 (cdb08cc), auto sync not enabled, last sync still c72c368](screenshots/task7-staging-outofsync.png)
+
+![Staging at http://localhost:8081 while OutOfSync: header still "Field Log"](screenshots/task7-staging-outofsync-still-1.0.png)
+
+### 7A.4 Manual sync of staging
+
+```console
+$ argocd app sync tasktracker-staging
+Name:               argocd/tasktracker-staging
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-staging
+URL:                https://localhost:8443/applications/tasktracker-staging
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           v1.1.0
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/staging/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Manual
+Sync Status:        Synced to v1.1.0 (cdb08cc)
+Health Status:      Healthy
+
+Operation:          Sync
+Sync Revision:      cdb08cc64fad52066f92eb6886051911eda8898f
+Phase:              Succeeded
+Start:              2026-11-28 14:48:55 +0600 +06
+Finished:           2026-11-28 14:49:17 +0600 +06
+Duration:           22s
+Message:            successfully synced (no more tasks)
+
+GROUP  KIND         NAMESPACE       NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-staging  tasktracker-config          Synced                        configmap/tasktracker-config unchanged
+       ConfigMap    dso202-staging  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx unchanged
+       Service      dso202-staging  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend unchanged
+       Service      dso202-staging  tasktracker-db              Synced     Healthy            service/tasktracker-db unchanged
+       Service      dso202-staging  tasktracker-backend         Synced     Healthy            service/tasktracker-backend unchanged
+apps   StatefulSet  dso202-staging  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-staging  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend unchanged
+apps   Deployment   dso202-staging  tasktracker-frontend        Synced     Healthy            deployment.apps/tasktracker-frontend configured
+batch  Job          dso202-staging  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+```
+
+The staging port-forward (`kubectl port-forward svc/tasktracker-frontend
+8081:8080`) dropped when the old Pod was replaced (`error: lost connection
+to pod`). A port-forward to a Service attaches to one Pod, so it was started
+again. Afterwards:
+
+```console
+$ kubectl get applications -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+platform-dev          Synced        Healthy
+platform-staging      Synced        Healthy
+root                  Synced        Healthy
+sealed-secrets        Synced        Healthy
+tasktracker-dev       Synced        Healthy
+tasktracker-staging   Synced        Healthy
+```
+
+```console
+$ argocd app get tasktracker-staging
+Name:               argocd/tasktracker-staging
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-staging
+URL:                https://localhost:8443/applications/tasktracker-staging
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           v1.1.0
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/staging/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Manual
+Sync Status:        Synced to v1.1.0 (cdb08cc)
+Health Status:      Healthy
+
+GROUP  KIND         NAMESPACE       NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-staging  tasktracker-config          Synced                        configmap/tasktracker-config unchanged
+       ConfigMap    dso202-staging  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx unchanged
+       Service      dso202-staging  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend unchanged
+       Service      dso202-staging  tasktracker-db              Synced     Healthy            service/tasktracker-db unchanged
+       Service      dso202-staging  tasktracker-backend         Synced     Healthy            service/tasktracker-backend unchanged
+apps   StatefulSet  dso202-staging  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-staging  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend unchanged
+apps   Deployment   dso202-staging  tasktracker-frontend        Synced     Healthy            deployment.apps/tasktracker-frontend configured
+batch  Job          dso202-staging  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+```
+
+```console
+$ argocd app history tasktracker-staging
+SOURCE  https://github.com/NamgyelHuk708/dso202-gitops.git
+ID      DATE                           REVISION
+0       2026-11-27 22:52:50 +0600 +06  v1.0.0 (c72c368)
+1       2026-11-28 14:49:17 +0600 +06  v1.1.0 (cdb08cc)
+```
+
+```console
+$ kubectl logs job/tasktracker-smoke-test -n dso202-staging
+[{"id":1,"title":"Set up kind cluster","description":"Bring up the local cluster from Practical 1","status":"done","created_at":"2026-11-27T16:52:00.497Z"},{"id":2,"title":"Write namespace manifest","description":"One namespace for all assignment resources","status":"in_progress","created_at":"2026-11-27T16:52:00.497Z"},{"id":3,"title":"Wire ConfigMap and Secret","description":"DB_* and POSTGRES_* must carry matching values","status":"pending","created_at":"2026-11-27T16:52:00.497Z"}]
+```
+
+```console
+$ kubectl get deploy -n dso202-staging -o custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image
+NAME                   IMAGE
+tasktracker-backend    sarojsanyasi/dso202-backend:1.0
+tasktracker-frontend   namgyelhuk708/dso202-frontend:1.1
+```
+
+```console
+$ curl -s http://localhost:8081/ | grep '<h1>'
+        <h1>Field&nbsp;Log&nbsp;v1.1</h1>
+```
+
+```console
+$ curl -s http://localhost:30080/ | grep '<h1>'
+        <h1>Field&nbsp;Log&nbsp;v1.1</h1>
+```
+
+```console
+http://localhost:8081/ -> h1 = "Field Log v1.1", status pill = "BACKEND + DB ONLINE"
+```
+
+![Staging at http://localhost:8081 after the sync: header "Field Log v1.1"](screenshots/task7-staging-frontend-1.1.png)
+
+### 7A.5 Pull requests so far
+
+```console
+$ gh pr list --state all
+#3  MERGED  promote: staging to v1.1.0  [promote/staging-v1.1.0]  merged 2026-11-28T08:47:54Z  -> dbec60f
+#2  MERGED  release: frontend 1.1  [release/frontend-1.1]  merged 2026-11-28T08:46:12Z  -> cdb08cc
+#1  MERGED  build: add release 1.1 images  [build/release-1.1-images]  merged 2026-11-28T08:34:54Z  -> c99df98
+```
