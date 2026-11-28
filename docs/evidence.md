@@ -3070,3 +3070,635 @@ rejected one, which gave up after 5 retries at 09:26:32Z (15:26:32 local).
 | 2. Scale staging backend to 3 | `bae1a59` 15:12:54 | Yes (OutOfSync, diff `3` vs `1`, not reverted) | `tasktracker-staging`: no `automated` block |
 | 3. Add then `git rm` a ConfigMap | `c0d0936` 15:15:24 | Yes (created, then pruned 92 s after the push) | `platform-dev`: `automated.prune: true`; namespace protected by `Prune=false` |
 | 4. ResourceQuota in the chart | `91504a4` 15:18:03 | Yes (sync refused; staging untouched) | `dso202` project whitelist; staging pinned to `v1.2.0` |
+
+
+## Task 9
+
+Rebuild from Git, 2026-11-28. Start `Sat Nov 28 03:49:37 PM +06 2026`
+(step 1); end `Sat Nov 28 04:01:55 PM +06 2026` (step 8).
+
+| Milestone | Time | Since `kind create cluster` |
+|---|---|---|
+| `kind create cluster` starts | 15:49:53 | 0 s |
+| node Ready, images side-loaded | 15:51:21 | 1 min 28 s |
+| sealing key restored | 15:51:28 | 1 min 35 s |
+| Argo CD installed and Available (its images pulled again) | 15:56:33 | 6 min 40 s |
+| `kubectl apply -f bootstrap/root` (last hand-applied object) | 15:56:42 | 6 min 49 s |
+| `tasktracker-dev` Healthy | 15:59:27 | 9 min 34 s |
+| **dev frontend working** (`db: connected`, header `Field Log v1.1`) | **15:59:28** | **575 s = 9 min 35 s** |
+| staging synced by hand, Healthy | 16:01:07 | 11 min 14 s |
+| fresh key backup taken (end) | 16:01:55 | 12 min 2 s |
+
+About 5 of the 9.5 minutes were Argo CD pulling its own images again into the
+new node.
+
+### 9.1 Fresh key backup and baseline (step 1)
+
+The backup is written with `umask 077` and `chmod 600`, outside the
+repository. It was never displayed. Before the old cluster was deleted, it
+was checked with a client-side dry run that prints object names only.
+
+```console
+$ date
+Sat Nov 28 03:49:37 PM +06 2026
+```
+
+```console
+$ kubectl get secret -n sealed-secrets -l sealedsecrets.bitnami.com/sealed-secrets-key -o name
+secret/sealed-secrets-keydkwpk
+```
+
+```console
+$ kubectl get secret -n sealed-secrets -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > ../dso202-keys/sealing-key.backup.yaml
+(written)
+```
+
+```console
+$ chmod 600 ../dso202-keys/sealing-key.backup.yaml
+```
+
+```console
+$ ls -l ../dso202-keys/
+total 12
+-rw------- 1 namgyel namgyel   43 Nov 27 20:35 a4-env.sh
+-rw------- 1 namgyel namgyel 7087 Nov 28 15:49 sealing-key.backup.yaml
+```
+
+```console
+$ kubectl apply --dry-run=client -f ../dso202-keys/sealing-key.backup.yaml -o name   # restorability check, names only
+Warning: resource secrets/sealed-secrets-keydkwpk is missing the kubectl.kubernetes.io/last-applied-configuration annotation which is required by kubectl apply. kubectl apply should only be used on resources created declaratively by either kubectl create --save-config or kubectl apply. The missing annotation will be patched automatically.
+secret/sealed-secrets-keydkwpk
+```
+
+```console
+$ git rev-parse HEAD
+ccce6e2ad69cbe82ed51a997603a6c91bafcda5d
+```
+
+```console
+$ git status -sb | head -1
+## main...origin/main
+```
+
+```console
+$ kubectl get applications -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+platform-dev          Synced        Healthy
+platform-staging      Synced        Healthy
+root                  Synced        Healthy
+sealed-secrets        Synced        Healthy
+tasktracker-dev       Synced        Healthy
+tasktracker-staging   Synced        Healthy
+```
+
+```console
+$ argocd app get tasktracker-staging | grep -E "Target|Sync Status"
+  Target:           v1.2.0
+Sync Status:        Synced to v1.2.0 (ae71687)
+```
+
+### 9.2 Delete and recreate the cluster (step 2)
+
+The port-forwards on 8443 and 8081 were stopped first.
+
+```console
+$ date
+Sat Nov 28 03:49:51 PM +06 2026
+```
+
+```console
+$ kind delete cluster --name dso202-gitops
+Deleting cluster "dso202-gitops" ...
+Deleted nodes: ["dso202-gitops-control-plane"]
+```
+
+```console
+$ date   # kind create cluster starts
+Sat Nov 28 03:49:53 PM +06 2026
+```
+
+```console
+$ kind create cluster --name dso202-gitops --config cluster/kind-cluster.yaml
+Creating cluster "dso202-gitops" ...
+ ✓ Ensuring node image (kindest/node:v1.36.1) 🖼
+ ✓ Preparing nodes 📦 
+ ✓ Writing configuration 📜
+ ✓ Starting control-plane 🕹️
+ ✓ Installing CNI 🔌
+ ✓ Installing StorageClass 💾
+Set kubectl context to "kind-dso202-gitops"
+You can now use your cluster with:
+
+kubectl cluster-info --context kind-dso202-gitops
+
+Have a question, bug, or feature request? Let us know! https://kind.sigs.k8s.io/#community 🙂
+```
+
+```console
+$ kubectl config current-context
+kind-dso202-gitops
+```
+
+```console
+$ kubectl get nodes
+NAME            STATUS   ROLES           AGE   VERSION
+control-plane   Ready    control-plane   23s   v1.36.1
+```
+
+```console
+$ docker ps --filter name=dso202-gitops --format "{{.Names}}   {{.Ports}}"
+dso202-gitops-control-plane   127.0.0.1:30080->30080/tcp, 127.0.0.1:38025->6443/tcp
+```
+
+```console
+$ date
+Sat Nov 28 03:50:47 PM +06 2026
+```
+
+### 9.3 Workload images side-loaded (hand step outside GitOps)
+
+The Task Tracker images are arm64-only and use `imagePullPolicy: Never`, so
+a new node has none of them until they are loaded by hand. This step is
+**not** described by Git and was done straight after `kind create cluster`,
+before anything that needs them (see Q6(b)). Argo CD, Sealed Secrets and
+the kind node image are pulled from their registries as usual.
+
+```console
+$ date
+Sat Nov 28 03:50:53 PM +06 2026
+```
+
+```console
+$ kind load docker-image sarojsanyasi/dso202-db:1.0 --name dso202-gitops
+Image: "sarojsanyasi/dso202-db:1.0" with ID "sha256:5c64c4cb287f5844f57c0f4df58512979032ac0672449a5794ee5e980715e8b8" not yet present on node "dso202-gitops-control-plane", loading...
+```
+
+```console
+$ kind load docker-image sarojsanyasi/dso202-backend:1.0 --name dso202-gitops
+Image: "sarojsanyasi/dso202-backend:1.0" with ID "sha256:f0dc44e65e5a2fc23df113343ea0c7d339442b90a2e9af021a1f13ea8eac7556" not yet present on node "dso202-gitops-control-plane", loading...
+```
+
+```console
+$ kind load docker-image sarojsanyasi/dso202-frontend:1.0 --name dso202-gitops
+Image: "sarojsanyasi/dso202-frontend:1.0" with ID "sha256:a66ea22384e9937d1859322662c77642f993a99f2c4d37e4386f22f40c87ae07" not yet present on node "dso202-gitops-control-plane", loading...
+```
+
+```console
+$ kind load docker-image namgyelhuk708/dso202-backend:1.1 --name dso202-gitops
+Image: "namgyelhuk708/dso202-backend:1.1" with ID "sha256:80d5ff269f9b996d5e8308092abc8a7c67170d42c6d0d94099419db165d9bc68" not yet present on node "dso202-gitops-control-plane", loading...
+```
+
+```console
+$ kind load docker-image namgyelhuk708/dso202-frontend:1.1 --name dso202-gitops
+Image: "namgyelhuk708/dso202-frontend:1.1" with ID "sha256:4a28d44e7ecf82a2912440fcf0b83621829270ecf1792f54631a2bcf1859a1f6" not yet present on node "dso202-gitops-control-plane", loading...
+```
+
+```console
+$ kind load docker-image busybox:1.37 --name dso202-gitops
+Image: "busybox:1.37" with ID "sha256:30ecbe1509090b38ef3260f3609d64d8261230464eaa4d235901db496e9647fb" not yet present on node "dso202-gitops-control-plane", loading...
+```
+
+```console
+$ docker exec dso202-gitops-control-plane crictl images | grep -E "dso202|busybox"
+docker.io/library/busybox                       1.37                 30ecbe1509090       4.66MB
+docker.io/namgyelhuk708/dso202-backend          1.1                  80d5ff269f9b9       167MB
+docker.io/namgyelhuk708/dso202-frontend         1.1                  4a28d44e7ecf8       81MB
+docker.io/sarojsanyasi/dso202-backend           1.0                  f0dc44e65e5a2       167MB
+docker.io/sarojsanyasi/dso202-db                1.0                  5c64c4cb287f5       294MB
+docker.io/sarojsanyasi/dso202-frontend          1.0                  a66ea22384e99       81MB
+```
+
+```console
+$ date
+Sat Nov 28 03:51:21 PM +06 2026
+```
+
+### 9.4 Sealing key restored before the controller exists (step 3)
+
+The backup applied cleanly, so the resourceVersion/uid fallback was not
+needed.
+
+```console
+$ date
+Sat Nov 28 03:51:27 PM +06 2026
+```
+
+```console
+$ kubectl create namespace sealed-secrets
+namespace/sealed-secrets created
+```
+
+```console
+$ kubectl apply -f ../dso202-keys/sealing-key.backup.yaml
+secret/sealed-secrets-keydkwpk created
+(exit code 0)
+```
+
+```console
+$ kubectl get secret -n sealed-secrets -l sealedsecrets.bitnami.com/sealed-secrets-key
+NAME                      TYPE                DATA   AGE
+sealed-secrets-keydkwpk   kubernetes.io/tls   2      1s
+```
+
+```console
+$ date
+Sat Nov 28 03:51:28 PM +06 2026
+```
+
+### 9.5 Bootstrap (step 4)
+
+The only two hand-applied layers, as in Tasks 2 and 3:
+
+```console
+$ date
+Sat Nov 28 03:51:35 PM +06 2026
+```
+
+```console
+$ kubectl apply -k bootstrap/argocd --server-side --force-conflicts
+(exit code 0; 60 objects serverside-applied)
+```
+
+```console
+$ kubectl wait --for=condition=Available deployment --all -n argocd --timeout=300s
+deployment.apps/argocd-applicationset-controller condition met
+deployment.apps/argocd-dex-server condition met
+deployment.apps/argocd-notifications-controller condition met
+deployment.apps/argocd-redis condition met
+deployment.apps/argocd-repo-server condition met
+deployment.apps/argocd-server condition met
+```
+
+```console
+$ kubectl rollout status statefulset/argocd-application-controller -n argocd --timeout=300s
+partitioned roll out complete: 1 new pods have been updated...
+```
+
+```console
+$ kubectl get pods -n argocd
+NAME                                                READY   STATUS    RESTARTS   AGE
+argocd-application-controller-0                     1/1     Running   0          4m55s
+argocd-applicationset-controller-58bb5c7479-zrm6f   1/1     Running   0          4m55s
+argocd-dex-server-dd6b85d9c-vcbsx                   1/1     Running   0          4m55s
+argocd-notifications-controller-6b85c65458-mr4tb    1/1     Running   0          4m55s
+argocd-redis-869b85489d-jggtt                       1/1     Running   0          4m55s
+argocd-repo-server-5bf66565cd-9jpx5                 1/1     Running   0          4m55s
+argocd-server-7474bb8f76-z8mbj                      1/1     Running   0          4m55s
+```
+
+```console
+$ date
+Sat Nov 28 03:56:33 PM +06 2026
+```
+
+```console
+$ date
+Sat Nov 28 03:56:42 PM +06 2026
+$ kubectl apply -f bootstrap/root
+appproject.argoproj.io/platform created
+Warning: metadata.finalizers: "resources-finalizer.argocd.argoproj.io": prefer a domain-qualified finalizer name including a path (/) to avoid accidental conflicts with other finalizer writers
+application.argoproj.io/root created
+```
+
+Nothing else was applied by hand.
+
+### 9.6 Applications in wave order (step 5)
+
+`kubectl get applications -n argocd -w`, started before `bootstrap/root`
+(timestamped, state changes only):
+
+```console
+15:56:42  NAME   SYNC STATUS   HEALTH STATUS
+15:56:42  root                 
+15:57:43  root   OutOfSync     Missing
+15:57:43  root   OutOfSync     Healthy
+15:57:45  sealed-secrets                 
+15:57:46  root             OutOfSync     Progressing
+15:57:48  sealed-secrets   OutOfSync     Missing
+15:57:48  root             OutOfSync     Healthy
+15:57:49  sealed-secrets   OutOfSync     Progressing
+15:57:49  sealed-secrets   OutOfSync     Healthy
+15:57:49  root             OutOfSync     Progressing
+15:57:49  sealed-secrets   Synced        Progressing
+15:58:23  sealed-secrets   Synced        Healthy
+15:58:23  root             OutOfSync     Healthy
+15:58:24  platform-dev                   
+15:58:24  platform-staging                 
+15:58:24  root               OutOfSync     Progressing
+15:58:25  platform-dev       OutOfSync     Missing
+15:58:25  platform-staging   OutOfSync     Missing
+15:58:25  root               OutOfSync     Healthy
+15:58:25  platform-dev       OutOfSync     Healthy
+15:58:25  platform-staging   OutOfSync     Healthy
+15:58:26  tasktracker-staging                 
+15:58:26  tasktracker-dev                     
+15:58:26  root                  Synced        Progressing
+15:58:26  platform-dev          Synced        Progressing
+15:58:26  platform-staging      Synced        Progressing
+15:58:26  platform-dev          Synced        Healthy
+15:58:26  platform-staging      Synced        Healthy
+15:58:27  tasktracker-dev       OutOfSync     Missing
+15:58:27  tasktracker-dev       OutOfSync     Healthy
+15:58:27  tasktracker-dev       OutOfSync     Progressing
+15:58:27  tasktracker-staging   OutOfSync     Missing
+15:58:53  tasktracker-dev       OutOfSync     Healthy
+15:58:53  root                  Synced        Healthy
+15:58:53  tasktracker-dev       OutOfSync     Progressing
+15:58:53  root                  Synced        Progressing
+15:59:14  tasktracker-dev       OutOfSync     Healthy
+15:59:14  root                  Synced        Healthy
+15:59:14  tasktracker-dev       Synced        Progressing
+15:59:14  root                  Synced        Progressing
+15:59:27  tasktracker-dev       Synced        Healthy
+15:59:27  root                  Synced        Healthy
+16:00:01  tasktracker-staging   OutOfSync     Healthy
+16:00:01  tasktracker-staging   OutOfSync     Progressing
+16:00:01  root                  Synced        Progressing
+16:00:26  tasktracker-staging   OutOfSync     Healthy
+16:00:26  root                  Synced        Healthy
+16:00:26  tasktracker-staging   OutOfSync     Progressing
+16:00:26  root                  Synced        Progressing
+16:00:49  tasktracker-staging   OutOfSync     Healthy
+16:00:49  root                  Synced        Healthy
+16:00:49  tasktracker-staging   Synced        Progressing
+16:00:49  root                  Synced        Progressing
+16:01:00  tasktracker-staging   Synced        Healthy
+16:01:00  root                  Synced        Healthy
+```
+
+| Wave | Application | Healthy at |
+|---|---|---|
+| (root) | `root` | first Healthy 15:57:43 (it reports the worst child state while waves run) |
+| -2 | `sealed-secrets` | 15:58:23 |
+| -1 | `platform-dev`, `platform-staging` | 15:58:26 |
+| 0 | `tasktracker-dev` | 15:59:27 |
+| 0 | `tasktracker-staging` | OutOfSync / Missing until the manual sync (by design) |
+
+**The key restore worked.** The platform Applications are Healthy only if
+the controller can decrypt the SealedSecrets. The controller found the
+restored key at start-up instead of generating a new one:
+
+```console
+$ kubectl get secret -n sealed-secrets -l sealedsecrets.bitnami.com/sealed-secrets-key
+NAME                      TYPE                DATA   AGE
+sealed-secrets-keydkwpk   kubernetes.io/tls   2      8m15s
+```
+
+```console
+$ kubectl get pods -n sealed-secrets
+NAME                                        READY   STATUS    RESTARTS   AGE
+sealed-secrets-controller-8b5ffdf69-k7tqt   1/1     Running   0          114s
+```
+
+```console
+$ kubectl get sealedsecret -A
+NAMESPACE        NAME                      STATUS   SYNCED   AGE
+dso202-dev       tasktracker-credentials            True     77s
+dso202-staging   tasktracker-credentials            True     77s
+```
+
+```console
+$ kubectl describe secret tasktracker-credentials -n dso202-dev | sed -n '/^Data/,$p'
+Data
+====
+DB_PASSWORD:        24 bytes
+DB_USER:            12 bytes
+POSTGRES_PASSWORD:  24 bytes
+POSTGRES_USER:      12 bytes
+```
+
+```console
+$ kubectl get secret tasktracker-credentials -n dso202-staging -o jsonpath='owner: {.metadata.ownerReferences[0].kind}/{.metadata.ownerReferences[0].name}{"\n"}'
+owner: SealedSecret/tasktracker-credentials
+```
+
+```console
+$ kubectl logs -n sealed-secrets deploy/sealed-secrets-controller | grep -i -E 'key|certificate' | head -5 | cut -c1-200
+time=2026-11-28T09:58:23.157Z level=INFO msg="Searching for existing private keys"
+time=2026-11-28T09:58:23.167Z level=INFO msg="registered private key" secretname=sealed-secrets-keydkwpk
+time=2026-11-28T09:58:26.511Z level=INFO msg=Updating key=dso202-dev/tasktracker-credentials
+time=2026-11-28T09:58:26.575Z level=INFO msg=Updating key=dso202-staging/tasktracker-credentials
+```
+
+### 9.7 Sign in again and synchronise staging (step 6)
+
+The 8443 port-forward was started again. The new installation has a **new**
+initial admin password, read only inside the command.
+
+```console
+$ kubectl port-forward svc/argocd-server -n argocd 8443:443   # background
+Forwarding from 127.0.0.1:8443 -> 8080
+Forwarding from 127.0.0.1:8443 -> 8080
+```
+
+```console
+$ argocd login localhost:8443 --username admin --insecure   # password from argocd admin initial-password, not recorded
+'admin:login' logged in successfully
+Context 'localhost:8443' updated
+```
+
+```console
+$ argocd account list
+NAME      ENABLED  CAPABILITIES
+admin     true     login
+reviewer  true     login
+```
+
+```console
+$ argocd app get tasktracker-staging | grep -E "Target|Sync Status|Health Status"   # before the sync
+  Target:           v1.2.0
+Sync Status:        OutOfSync from v1.2.0 (ae71687)
+Health Status:      Missing
+```
+
+```console
+$ date
+Sat Nov 28 03:59:59 PM +06 2026
+$ argocd app sync tasktracker-staging
+Name:               argocd/tasktracker-staging
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-staging
+URL:                https://localhost:8443/applications/tasktracker-staging
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           v1.2.0
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/staging/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Manual
+Sync Status:        Synced to v1.2.0 (ae71687)
+Health Status:      Healthy
+
+Operation:          Sync
+Sync Revision:      ae71687f05782b75713b7fdd7de6988872dfcdd0
+Phase:              Succeeded
+Start:              2026-11-28 16:00:00 +0600 +06
+Finished:           2026-11-28 16:01:06 +0600 +06
+Duration:           1m6s
+Message:            successfully synced (no more tasks)
+
+GROUP  KIND         NAMESPACE       NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-staging  tasktracker-config          Synced                        configmap/tasktracker-config created
+       ConfigMap    dso202-staging  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx created
+       Service      dso202-staging  tasktracker-db              Synced     Healthy            service/tasktracker-db created
+       Service      dso202-staging  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend created
+       Service      dso202-staging  tasktracker-backend         Synced     Healthy            service/tasktracker-backend created
+apps   StatefulSet  dso202-staging  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-staging  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend created
+apps   Deployment   dso202-staging  tasktracker-frontend        Synced     Healthy            deployment.apps/tasktracker-frontend created
+batch  Job          dso202-staging  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+$ date
+Sat Nov 28 04:01:07 PM +06 2026
+```
+
+The 8081 port-forward was started again after the sync.
+
+### 9.8 Verify both environments (step 7)
+
+```console
+$ kubectl get applications -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+platform-dev          Synced        Healthy
+platform-staging      Synced        Healthy
+root                  Synced        Healthy
+sealed-secrets        Synced        Healthy
+tasktracker-dev       Synced        Healthy
+tasktracker-staging   Synced        Healthy
+```
+
+```console
+$ argocd app get tasktracker-staging | grep -E 'Target|Sync Status|Health Status'
+  Target:           v1.2.0
+Sync Status:        Synced to v1.2.0 (ae71687)
+Health Status:      Healthy
+```
+
+```console
+$ kubectl get job -A
+NAMESPACE        NAME                     STATUS     COMPLETIONS   DURATION   AGE
+dso202-dev       tasktracker-smoke-test   Complete   1/1           5s         109s
+dso202-staging   tasktracker-smoke-test   Complete   1/1           6s         16s
+```
+
+```console
+$ kubectl logs job/tasktracker-smoke-test -n dso202-dev | head -c 150; echo
+[{"id":1,"title":"Set up kind cluster","description":"Bring up the local cluster from Practical 1","status":"done","created_at":"2026-11-28T09:58:46.1
+```
+
+```console
+$ kubectl logs job/tasktracker-smoke-test -n dso202-staging | head -c 150; echo
+[{"id":1,"title":"Set up kind cluster","description":"Bring up the local cluster from Practical 1","status":"done","created_at":"2026-11-28T10:00:19.4
+```
+
+```console
+$ kubectl get pods -n dso202-dev -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,IMAGE:.spec.containers[0].image
+NAME                                    STATUS      IMAGE
+tasktracker-backend-8497749955-kgn2w    Running     namgyelhuk708/dso202-backend:1.1
+tasktracker-db-0                        Running     sarojsanyasi/dso202-db:1.0
+tasktracker-frontend-598ff64f97-jltrj   Running     namgyelhuk708/dso202-frontend:1.1
+tasktracker-smoke-test-b777f            Succeeded   busybox:1.37
+```
+
+```console
+$ kubectl get pods -n dso202-staging -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,IMAGE:.spec.containers[0].image
+NAME                                    STATUS      IMAGE
+tasktracker-backend-78d86dccbf-f6qtp    Running     namgyelhuk708/dso202-backend:1.1
+tasktracker-db-0                        Running     sarojsanyasi/dso202-db:1.0
+tasktracker-frontend-7fd8bf5c78-trngk   Running     namgyelhuk708/dso202-frontend:1.1
+tasktracker-smoke-test-qd7ds            Succeeded   busybox:1.37
+```
+
+```console
+$ curl -s http://localhost:30080/api/status
+{"status":"ok","db":"connected"}
+```
+
+```console
+$ curl -s http://localhost:8081/api/status
+{"status":"ok","db":"connected"}
+```
+
+```console
+$ curl -s http://localhost:30080/ | grep '<h1>'
+        <h1>Field&nbsp;Log&nbsp;v1.1</h1>
+```
+
+```console
+$ curl -s http://localhost:8081/ | grep '<h1>'
+        <h1>Field&nbsp;Log&nbsp;v1.1</h1>
+```
+
+Both smoke tests passed, and staging is at `v1.2.0 (ae71687)`, the same tag
+as before the rebuild. As the brief warns, the database contents were lost:
+both databases start again from their three seed rows (new `created_at`
+times), and the tasks created in Task 5 are gone. One task was created in
+each environment through the UI and read back after a reload:
+
+```console
+http://localhost:30080: POST /api/tasks -> HTTP 201
+http://localhost:30080: after reload GET /api/tasks -> [{"id":4,"title":"Task 9 rebuild check (dev)","description":"created after rebuilding the cluster from Git (Task 9)","status":"pending","created_at":"2026-11-28T10:01:32.426Z"}]; h1 = "Field Log v1.1"
+saved /home/namgyel/Desktop/SEM_7/DSO202/dso202-gitops/docs/screenshots/task9-dev-working.png
+http://localhost:8081: POST /api/tasks -> HTTP 201
+http://localhost:8081: after reload GET /api/tasks -> [{"id":4,"title":"Task 9 rebuild check (staging)","description":"created after rebuilding the cluster from Git (Task 9)","status":"pending","created_at":"2026-11-28T10:01:36.733Z"}]; h1 = "Field Log v1.1"
+saved /home/namgyel/Desktop/SEM_7/DSO202/dso202-gitops/docs/screenshots/task9-staging-working.png
+```
+
+![Dev after the rebuild: "Field Log v1.1" with the new task "Task 9 rebuild check (dev)"](screenshots/task9-dev-working.png)
+
+![Staging after the rebuild: "Field Log v1.1" with the new task "Task 9 rebuild check (staging)"](screenshots/task9-staging-working.png)
+
+![Argo CD after the rebuild: all six Applications Synced and Healthy](screenshots/task9-apps-healthy.png)
+
+**Total time from `kind create cluster` to a working dev frontend: 575 s
+(9 min 35 s).**
+
+### 9.9 Fresh key backup from the rebuilt cluster (step 8)
+
+```console
+$ kubectl get secret -n sealed-secrets -l sealedsecrets.bitnami.com/sealed-secrets-key -o name
+secret/sealed-secrets-keydkwpk
+```
+
+```console
+$ kubectl get secret -n sealed-secrets -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml > ../dso202-keys/sealing-key.backup.yaml
+(written)
+```
+
+```console
+$ chmod 600 ../dso202-keys/sealing-key.backup.yaml
+```
+
+```console
+$ ls -l ../dso202-keys/
+total 20
+-rw------- 1 namgyel namgyel    43 Nov 27 20:35 a4-env.sh
+-rw------- 1 namgyel namgyel 14199 Nov 28 16:01 sealing-key.backup.yaml
+```
+
+```console
+$ kubectl apply --dry-run=client -f ../dso202-keys/sealing-key.backup.yaml -o name   # names only
+secret/sealed-secrets-keydkwpk
+```
+
+```console
+$ date   # end
+Sat Nov 28 04:01:55 PM +06 2026
+```
+
+The rebuilt cluster still has exactly one key, the restored
+`sealed-secrets-keydkwpk`. The file is larger than before (14199 against 7087
+bytes) because the restored Secret now carries `kubectl apply`'s
+last-applied-configuration annotation, a second copy of the same key.
+
+### 9.10 Lost in the rebuild
+
+- Database contents (see 9.8).
+- The `reviewer` account's password. The account and all three RBAC rules
+  came back from Git (`argocd-cm`, `argocd-rbac-cm`), but the password lived
+  only in `argocd-secret`, which a new install regenerates (key names
+  checked: only `admin.password` / `admin.passwordMtime`). It was not set
+  again, because that is not a Task 9 step.
+- The admin password (a new random one) and every CLI session.
+
+Written answer Q6 is in README.md (draft).
