@@ -28,7 +28,11 @@ images:
   backend:
     tag: "1.0"
   frontend:
-    tag: "1.0"
+    # Release 1.1 (Task 7, Part A). The tutor-issued 1.1 tag was never
+    # published, so 1.1 comes from the self-built image (README, "Release
+    # images"): the repository changes together with the tag.
+    repository: namgyelhuk708/dso202-frontend
+    tag: "1.1"
 
 # One replica per tier to fit the cluster in the available memory (brief 3.3).
 backend:
