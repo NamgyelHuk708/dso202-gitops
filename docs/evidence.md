@@ -2641,3 +2641,11 @@ reconciled; Git, principle 1, stays the desired state).
 
 **Restore:** nothing to do. Self-heal had already restored 1/1, and
 `tasktracker-dev` is Synced and Healthy.
+
+### Drill 2 — Drift in staging is reported, not reverted
+
+**Prediction (committed before the drill):** Staging has no automated sync,
+so after `kubectl scale --replicas=3` the backend stays at 3 replicas, and
+`argocd app get` shows `tasktracker-staging` as OutOfSync with
+`argocd app diff` showing `replicas: 1` (Git) against `3` (live), until
+`argocd app sync` restores 1.
