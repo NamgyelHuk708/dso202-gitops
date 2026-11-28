@@ -2553,3 +2553,18 @@ $ git log --oneline --graph --decorate -n 15
 tasktracker-staging` lists only `v1.0.0 (c72c368)`, `v1.1.0 (cdb08cc)` and
 `v1.2.0 (ae71687)`. Neither `bbadb35` nor `6428311` appears in it (`grep -c`
 → 0), and no tag points at either commit.
+
+## Task 8
+
+Recorded 2026-11-28. Each prediction was written and committed (and pushed)
+**before** its drill was run; the commit time of each prediction precedes the
+drill's timestamps. The predictions were drafted by the AI coding assistant
+(see the README's note on DRAFT answers) and are left exactly as committed,
+right or wrong. Times are local (+06:00).
+
+### Drill 1 — Drift in dev is reverted
+
+**Prediction (committed before the drill):** Within a few seconds of
+`kubectl scale --replicas=3`, Argo CD's self-heal on `tasktracker-dev` will
+set the backend Deployment back to 1 replica (the value rendered from Git),
+so the two extra Pods appear only briefly and are then terminated.
