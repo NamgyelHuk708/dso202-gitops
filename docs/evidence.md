@@ -380,7 +380,8 @@ The chart renders no ServiceAccount, so it was removed. The
 belongs to the platform project. Nothing was added: the database PVC comes
 from `volumeClaimTemplates` and is created by the StatefulSet controller, not
 by Argo CD. Namespace, ResourceQuota, LimitRange, Role, RoleBinding and
-SealedSecret are absent. The whitelist as it is in the cluster:
+SealedSecret are absent. **Changed in Task 6 (section 6.5):** ReplicaSet and Pod were added so that
+Argo CD shows the Pods and serves their logs. The whitelist as it is in the cluster:
 
 ```console
 $ kubectl get appproject dso202 -n argocd -o jsonpath='{range .spec.namespaceResourceWhitelist[*]}{.group}/{.kind}{"\n"}{end}'
@@ -1190,3 +1191,223 @@ $ curl -s http://localhost:8081/api/status
 ![Applications page: all six Applications Synced and Healthy](screenshots/task5-apps-list.png)
 
 Written answer Q3 is in README.md (draft).
+
+
+## Task 6
+
+Recorded 2026-11-28 (after the laptop restart: cluster, Argo CD and all six
+Applications came back Synced and Healthy; the port-forwards on 8443 and 8081
+were started again and admin signed in again).
+
+### 6.1 The reviewer account exists (step 1)
+
+`accounts.reviewer: login` (Listing 4) and the two read rules (Listing 5)
+have been live since Task 2. Before step 2, `argocd-secret` had no
+`accounts.reviewer.password` key (key names checked, never values), so the
+account could not sign in yet.
+
+### 6.2 Password set (step 2)
+
+Set without a prompt; both passwords were supplied inside the command and
+never printed:
+
+```console
+$ argocd account update-password --account reviewer --current-password <admin> --new-password <reviewer>
+Password updated
+```
+
+### 6.3 Permission tests as reviewer (step 3)
+
+Signed in under its own context (`--name reviewer`), so the admin context
+`localhost:8443` was kept. Port 8443 instead of the brief's 8080 (see the
+README's local port note).
+
+```console
+$ argocd account list
+NAME      ENABLED  CAPABILITIES
+admin     true     login
+reviewer  true     login
+```
+
+```console
+$ argocd login localhost:8443 --username reviewer --insecure --name reviewer   # password from $ARGOCD_REVIEWER_PW, not printed
+'reviewer:login' logged in successfully
+Context 'reviewer' updated
+```
+
+```console
+$ argocd --argocd-context reviewer app list
+NAME                        CLUSTER                         NAMESPACE       PROJECT  STATUS  HEALTH   SYNCPOLICY  CONDITIONS  REPO                                                PATH                TARGET
+argocd/tasktracker-dev      https://kubernetes.default.svc  dso202-dev      dso202   Synced  Healthy  Auto-Prune  <none>      https://github.com/NamgyelHuk708/dso202-gitops.git  charts/tasktracker  main
+argocd/tasktracker-staging  https://kubernetes.default.svc  dso202-staging  dso202   Synced  Healthy  Manual      <none>      https://github.com/NamgyelHuk708/dso202-gitops.git  charts/tasktracker  v1.0.0
+```
+
+```console
+$ argocd --argocd-context reviewer account can-i get applications 'dso202/tasktracker-dev'
+yes
+```
+
+```console
+$ argocd --argocd-context reviewer account can-i sync applications 'dso202/tasktracker-dev'
+no
+```
+
+```console
+$ argocd --argocd-context reviewer account can-i get logs 'dso202/tasktracker-dev'
+no
+```
+
+```console
+$ argocd --argocd-context reviewer proj get platform
+{"level":"fatal","msg":"rpc error: code = PermissionDenied desc = permission denied: projects, get, platform, sub: reviewer, iat: 2026-11-28T08:14:04Z","time":"2026-11-28T14:14:04+06:00"}
+(exit code 20)
+```
+
+```console
+$ argocd --argocd-context reviewer app sync tasktracker-dev
+{"level":"fatal","msg":"rpc error: code = PermissionDenied desc = permission denied: applications, sync, dso202/tasktracker-dev, sub: reviewer, iat: 2026-11-28T08:14:04Z","time":"2026-11-28T14:14:04+06:00"}
+(exit code 20)
+```
+
+```console
+$ argocd context
+CURRENT  NAME            SERVER
+         localhost:8443  localhost:8443
+*        reviewer        localhost:8443
+```
+
+| Test | Expected | Result |
+|---|---|---|
+| `app list` | only tasktracker-dev and tasktracker-staging | ✅ (root, sealed-secrets and platform-* not listed) |
+| `can-i get applications` | yes | ✅ yes |
+| `can-i sync applications` | no | ✅ no; a real `app sync` → `PermissionDenied` |
+| `can-i get logs` | no | ✅ no |
+| `proj get platform` | denied | ✅ `PermissionDenied` |
+
+In the UI, signed in as reviewer, **Sync → Synchronize** is refused:
+
+![Reviewer session: "Unable to sync: permission denied: applications, sync, dso202/tasktracker-dev, sub: reviewer"](screenshots/task6-reviewer-sync-denied.png)
+
+### 6.4 Log access granted through a commit (step 4)
+
+`p, reviewer, logs, get, dso202/*, allow` enabled in
+`bootstrap/argocd/argocd-rbac-cm-patch.yaml`, committed and pushed in
+`67cdd30`. Pushing alone changes nothing, because this ConfigMap belongs to
+the hand-applied bootstrap layer, not to the root Application:
+
+```console
+$ git push origin main
+   2c825b0..67cdd30  main -> main
+$ argocd --argocd-context reviewer account can-i get logs 'dso202/tasktracker-dev'   # 75 s after the push
+no
+```
+
+Then the bootstrap layer was applied again (the Task 6 exception):
+
+```console
+$ kubectl apply -k bootstrap/argocd --server-side --force-conflicts
+(all other objects: serverside-applied, unchanged)
+objects applied: 60
+
+$ kubectl get configmap argocd-rbac-cm -n argocd -o jsonpath='{.data.policy\.csv}' | grep '^p,'
+p, reviewer, applications, get, dso202/*, allow
+p, reviewer, projects, get, dso202, allow
+p, reviewer, logs, get, dso202/*, allow
+
+$ argocd --argocd-context reviewer account can-i get logs 'dso202/tasktracker-dev'
+yes
+$ argocd --argocd-context reviewer account can-i sync applications 'dso202/tasktracker-dev'
+no
+```
+
+The account passwords survived the re-apply (`argocd-secret` still has
+`admin.password` and `accounts.reviewer.password`; both sessions still
+report `Logged In: true`).
+
+### 6.5 Finding: the dso202 whitelist hid every Pod
+
+After step 4, `can-i get logs` answered `yes`, but no Pod could be opened in
+the UI, **as admin either**. The application's resource tree held only the
+nine objects the chart renders, with no ReplicaSets or Pods, and `argocd app
+logs` returned nothing for admin or reviewer, although the backend does log:
+
+```console
+$ curl -sk -H "Authorization: Bearer <admin token>" https://localhost:8443/api/v1/applications/tasktracker-dev/resource-tree   # summarised
+nodes: 9   (ConfigMap x2, Service x3, Deployment x2, StatefulSet, Job; no child nodes)
+$ argocd --argocd-context localhost:8443 app logs tasktracker-dev --kind Deployment --name tasktracker-backend --tail 3
+(no output)
+$ kubectl logs -n dso202-dev deploy/tasktracker-backend --tail 3
+[db] not reachable yet (EAI_AGAIN), retrying in 2000ms
+[db] connected
+[server] listening on :8080
+```
+
+Applications in the `platform` project, which has no namespaced whitelist,
+did show their children (`sealed-secrets`: ReplicaSet and Pod;
+`platform-dev`: the Secret under the SealedSecret). Argo CD filters an
+Application's resource tree through its project's
+`namespaceResourceWhitelist`. The Task 3 whitelist named exactly the chart's
+kinds, so the ReplicaSets and Pods created by the Deployment, StatefulSet and
+Job controllers were hidden. The logs API only serves Pods that are in the
+tree.
+
+Fix (commit `b25d078`): `apps/ReplicaSet` and `/Pod` added to
+`argocd/projects/dso202.yaml`, with a comment explaining why. The chart still
+renders neither kind. Afterwards:
+
+```console
+$ kubectl get appproject dso202 -n argocd -o jsonpath='{range .spec.namespaceResourceWhitelist[*]}{.group}/{.kind}{"\n"}{end}'
+apps/Deployment
+apps/StatefulSet
+/Service
+/ConfigMap
+batch/Job
+apps/ReplicaSet
+/Pod
+$ curl ... /api/v1/applications/tasktracker-dev/resource-tree   # summarised
+nodes: 15
+  child: Pod tasktracker-backend-584654f6c8-jk6xv <- ReplicaSet
+  child: Pod tasktracker-db-0 <- StatefulSet
+  child: Pod tasktracker-frontend-d5b8bf677-fzm5n <- ReplicaSet
+  child: Pod tasktracker-smoke-test-skzzg <- Job
+  child: ReplicaSet tasktracker-backend-584654f6c8 <- Deployment
+  child: ReplicaSet tasktracker-frontend-d5b8bf677 <- Deployment
+$ kubectl get applications -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+platform-dev          Synced        Healthy
+platform-staging      Synced        Healthy
+root                  Synced        Healthy
+sealed-secrets        Synced        Healthy
+tasktracker-dev       Synced        Healthy
+tasktracker-staging   Synced        Healthy
+```
+
+### 6.6 Reviewer reads Pod logs
+
+```console
+$ argocd --argocd-context reviewer app logs tasktracker-dev --kind Deployment --name tasktracker-backend --tail 3
+[db] not reachable yet (EAI_AGAIN), retrying in 2000ms
+[db] connected
+[server] listening on :8080
+```
+
+In the UI, signed in as reviewer, the backend Pod's panel now has a **LOGS**
+tab:
+
+![Reviewer session: tasktracker-backend Pod, LOGS tab showing "[db] connected" and "[server] listening on :8080"](screenshots/task6-reviewer-logs.png)
+
+### 6.7 CLI back to the admin session (step 5)
+
+```console
+$ argocd context localhost:8443
+Switched to context 'localhost:8443'
+$ argocd context
+CURRENT  NAME            SERVER
+*        localhost:8443  localhost:8443
+         reviewer        localhost:8443
+$ argocd account get-user-info | head -2
+Logged In: true
+Username: admin
+```
+
+Written answer Q4 is in README.md (draft).
