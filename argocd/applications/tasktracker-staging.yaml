@@ -27,7 +27,9 @@ spec:
     # change meaning until a commit edits this line. Promotion to staging is
     # therefore a reviewed change to this value, followed by a manual sync.
     # v1.1.0 (Task 7, Part A): frontend 1.1, proven in dev first.
-    targetRevision: v1.1.0
+    # v1.2.0 (Task 7, Part B): backend 1.1 with CONFIG_LOADER_VERSION=2, after
+    # the faulty backend release was reverted and fixed forward in dev only.
+    targetRevision: v1.2.0
     path: charts/tasktracker
     helm:
       releaseName: tasktracker
