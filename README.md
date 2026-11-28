@@ -13,7 +13,7 @@ The Task Tracker from Assignments 1–3 is now delivered entirely by Argo CD fro
 | Tags | `v1.0.0` (c72c368), `v1.1.0` (cdb08cc), `v1.2.0` (ae71687) |
 | Commit SHA of `main` at submission | *fill in with `git rev-parse HEAD` after the last push* |
 | Pull requests | #1–#9, all squash-merged (Task 7 and its preparation) |
-| Evidence | `docs/evidence.md` (command output per task) and `docs/screenshots/` (24 screenshots, all reproduced below) |
+| Evidence | `docs/evidence.md` (command output per task) and `docs/screenshots/` (25 screenshots; 23 reproduced below as Figures 1–23, the two near-duplicates only in `docs/evidence.md`) |
 
 **What the repository proves.**
 
@@ -412,6 +412,10 @@ The cluster was deleted and rebuilt from the repository plus the one backed-up s
 Lost in the rebuild, as the brief expects: the database contents and the `reviewer` password (the account and its RBAC came back from Git; the password lived only in `argocd-secret`).
 
 **Task 10 (bonus).** `tasktracker-dev` was converted to a two-source Application (8a1c060): the chart from `charts/tasktracker`, and the values through a second source with `ref: values`, referenced as `$values/environments/dev/values.yaml`. Both follow `main`, so the rendered manifests are unchanged. Separate sources are useful when the chart should be pinned to a release tag while environment values move on a branch, or when values live in a separate configuration repository with different reviewers.
+
+![tasktracker-dev from two sources](docs/screenshots/task10-dev-two-sources.png)
+
+*Figure 23. Task 10: tasktracker-dev Healthy and Synced to main "and (1) more" — two sources.*
 
 ![Apps Healthy after rebuild](docs/screenshots/task9-apps-healthy.png)
 
