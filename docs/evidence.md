@@ -2867,3 +2867,12 @@ namespace stays a deliberate manual step.
 
 **Restore:** done by the second commit. `platform-dev` is Synced and
 Healthy at `3636d6e`, and the namespace and its contents are untouched.
+
+### Drill 4 — The project rejects a resource it does not permit
+
+**Prediction (committed before the drill):** After the chart commit with a
+ResourceQuota reaches `main`, the next sync of `tasktracker-dev` will fail
+with a "resource :ResourceQuota is not permitted in project dso202" error and
+create nothing, while the running dev workloads stay Healthy and
+`tasktracker-staging` is not affected at all (it renders the chart from tag
+`v1.2.0`); reverting the commit returns dev to Synced and Healthy.
