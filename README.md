@@ -1,4 +1,4 @@
-# DSO202 Assignment 4 — GitOps Delivery of the Task Tracker with Argo CDS
+# DSO202 Assignment 4 — GitOps Delivery of the Task Tracker with Argo CD
 
 ## 1. Summary and submission details
 
@@ -9,7 +9,7 @@ The Task Tracker from Assignments 1–3 is now delivered entirely by Argo CD fro
 | Module | DSO202 — Scaling, Orchestration, Monitoring & Observability |
 | Assignment | 4 — GitOps Delivery of the Task Tracker with Argo CD (Unit IV) |
 | Student | Namgyel Wangchuk (GitHub `NamgyelHuk708`) |
-| Repository | [github.com/NamgyelHuk708/dso202-gitops](https://github.com/NamgyelHuk708/dso202-gitops) (public) |
+| Repository | [github.com/NamgyelHuk708/dso202-gitops.git](https://github.com/NamgyelHuk708/dso202-gitops.git) (public) |
 | Tags | `v1.0.0` (c72c368), `v1.1.0` (cdb08cc), `v1.2.0` (ae71687) |
 | Commit SHA of `main` at submission | *fill in with `git rev-parse HEAD` after the last push* |
 | Pull requests | #1–#9, all squash-merged (Task 7 and its preparation) |
@@ -33,7 +33,7 @@ Everything runs on one laptop (Pop!\_OS, Docker) in a single-node kind cluster, 
 | Sealed Secrets Helm chart / controller | 2.20.0 / 0.40.0 |
 | `kubeseal` CLI | v0.40.0 |
 | kind node image | `kindest/node:v1.36.1`, pinned by digest |
-| Task Tracker images | `sarojsanyasi/dso202-{frontend,backend,db}:1.0`; release 1.1: `namgyelhuk708/dso202-{frontend,backend}:1.1` (section 13) |
+| Task Tracker images | `sarojsanyasi/dso202-{frontend,backend,db}:1.0`; release 1.1: `namgyelhuk708/dso202-{frontend,backend}:1.1` (section 14) |
 
 ```
 Laptop (Docker)
@@ -58,7 +58,7 @@ The root Application delivers everything else in sync waves: `dso202` project (w
 
 ## 3. Repository layout and design rules
 
-The repository follows the layout of brief section 7, with one concern per directory and one addition, `release-images/` (section 13).
+The repository follows the layout of brief section 7, with one concern per directory and one addition, `release-images/` (section 14).
 
 | Path | Concern |
 | --- | --- |
@@ -82,7 +82,103 @@ Design rules kept throughout:
 - Every file starts with a comment header (path, assignment, descriptor, purpose).
 - The history is 70+ small commits; Task 7 went through nine pull requests.
 
-## 4. Task 1 — Repository, chart contract and cluster
+## 4. Build from an empty machine and clean-up
+
+### Build from an empty machine
+
+This is the exact sequence used in the Task 9 rebuild (`docs/evidence.md`,
+Task 9). It took 9 min 35 s from `kind create cluster` to a working dev
+frontend. It needs the tools in the pinned-versions table, `docker login`,
+qemu binfmt for arm64 (the Task Tracker images are arm64-only), and the
+sealing-key backup at `../dso202-keys/sealing-key.backup.yaml`, kept outside
+this repository.
+
+```bash
+git clone https://github.com/NamgyelHuk708/dso202-gitops.git
+cd dso202-gitops
+
+# 1. Cluster: one node; host 127.0.0.1:30080 -> NodePort 30080 (dev frontend).
+kind create cluster --name dso202-gitops --config cluster/kind-cluster.yaml
+
+# 2. Workload images. A hand step outside GitOps: the images use
+#    imagePullPolicy: Never, so every image the repo references is loaded into
+#    the node (pull with --platform linux/arm64 first if it is not on the host).
+for i in sarojsanyasi/dso202-db:1.0 \
+         sarojsanyasi/dso202-backend:1.0 sarojsanyasi/dso202-frontend:1.0 \
+         namgyelhuk708/dso202-backend:1.1 namgyelhuk708/dso202-frontend:1.1 \
+         busybox:1.37; do
+  kind load docker-image "$i" --name dso202-gitops
+done
+
+# 3. Sealing key, BEFORE the Sealed Secrets controller exists, so the
+#    controller finds it at start-up and the committed SealedSecrets decrypt.
+#    (If apply complains about resourceVersion/uid: strip resourceVersion, uid
+#    and creationTimestamp into a temporary copy outside the repo, apply it,
+#    delete the copy.)
+kubectl create namespace sealed-secrets
+kubectl apply -f ../dso202-keys/sealing-key.backup.yaml
+
+# 4. Bootstrap layer: Argo CD (server-side apply: the ApplicationSet CRD is too
+#    large for client-side apply), then the platform project and the root.
+kubectl apply -k bootstrap/argocd --server-side --force-conflicts
+kubectl wait --for=condition=Available deployment --all -n argocd --timeout=300s
+kubectl rollout status statefulset/argocd-application-controller -n argocd --timeout=300s
+kubectl apply -f bootstrap/root
+# Nothing else is applied by hand. Watch the waves:
+#   sealed-secrets (-2) -> platform-dev/-staging (-1) -> tasktracker-dev (0)
+kubectl get applications -n argocd -w
+
+# 5. Sign in. Port 8443, not the brief's 8080 (see section 14); the
+#    admin password is new on every install.
+kubectl port-forward svc/argocd-server -n argocd 8443:443 &
+argocd login localhost:8443 --username admin --insecure \
+  --password "$(argocd admin initial-password -n argocd | head -n1)"
+
+# 6. Staging is manual by design: sync it once, then reach it on 8081.
+argocd app sync tasktracker-staging
+kubectl port-forward -n dso202-staging svc/tasktracker-frontend 8081:8080 &
+#    (restart this port-forward after every staging sync that replaces the
+#    frontend Pod)
+
+# 7. Verify: dev http://localhost:30080, staging http://localhost:8081.
+kubectl get applications -n argocd        # all six Synced and Healthy
+kubectl get job -A                        # both smoke tests Complete
+
+# 8. Take a fresh key backup from the new cluster.
+(umask 077; kubectl get secret -n sealed-secrets \
+   -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml \
+   > ../dso202-keys/sealing-key.backup.yaml)
+chmod 600 ../dso202-keys/sealing-key.backup.yaml
+```
+
+Not restored by these steps: the database contents, and the `reviewer`
+password. The account and its RBAC come back from Git, but the password
+must be set again with
+`argocd account update-password --account reviewer`.
+
+### Clean-up
+
+```bash
+# Stop the port-forwards started above.
+pkill -f 'kubectl port-forward svc/argocd-server -n argocd 8443:443'
+pkill -f 'kubectl port-forward -n dso202-staging svc/tasktracker-frontend 8081:8080'
+
+# Delete the whole environment: cluster, Argo CD, both environments, all data.
+# Take a key backup first if the cluster will ever be rebuilt (step 8 above).
+kind delete cluster --name dso202-gitops
+
+# Optional: remove the CLI contexts and the local images.
+argocd context --delete localhost:8443
+argocd context --delete reviewer
+docker image rm namgyelhuk708/dso202-frontend:1.1 namgyelhuk708/dso202-backend:1.1
+```
+
+Do **not** delete the `root` Application (or any Application) to clean up
+inside a running cluster: its finalizer cascades and deletes every child
+Application and its workloads. Delete the cluster instead. The sealing-key
+backup in `../dso202-keys/` is never deleted as part of clean-up.
+
+## 5. Task 1 — Repository, chart contract and cluster
 
 The Assignment 3 chart was ported to `charts/tasktracker` and changed until it met all eleven contract items; `helm lint` is clean for both environments.
 
@@ -108,7 +204,7 @@ Other Task 1 decisions:
 - Docker had about 3.9 GB of memory, so the single-node fallback cluster was used; host port 30080 maps to NodePort 30080.
 - The Assignment 2 viewer Role no longer grants `get` on `secrets`, which would have exposed the database credentials (least privilege).
 
-## 5. Task 2 — Install Argo CD declaratively
+## 6. Task 2 — Install Argo CD declaratively
 
 Argo CD v3.5.6 was installed from `bootstrap/argocd/` with server-side apply; all seven Pods are Running and the three CRDs exist.
 
@@ -116,26 +212,26 @@ Argo CD v3.5.6 was installed from `bootstrap/argocd/` with server-side apply; al
 - **Render check before applying.** 6 Deployments and 1 StatefulSet; images only from `ghcr.io/dexidp`, `public.ecr.aws/docker/library/redis` and `quay.io/argoproj/argocd:v3.5.6`, none from Docker Hub; all 50 namespaced objects in `argocd`.
 - **Server-side apply.** `kubectl apply -k bootstrap/argocd --server-side --force-conflicts`, because the ApplicationSet CRD is larger than the 262 144-byte client-side annotation limit. The first wait timed out while images pulled (about 3 min each); the second passed.
 - **Local settings live.** `timeout.reconciliation: 60s` with 10 s jitter, `accounts.reviewer: login`, the restored Application health check, and `policy.default: ""`.
-- **Access.** `argocd version` shows client and server on v3.5.6. The UI is reached on https://localhost:8443 (port note in section 13).
+- **Access.** `argocd version` shows client and server on v3.5.6. The UI is reached on https://localhost:8443 (port note in section 14).
 
-![Argo CD UI after sign-in](screenshots/task2-argocd-ui.png)
+![Argo CD UI after sign-in](docs/screenshots/task2-argocd-ui.png)
 
 *Figure 1. Argo CD UI after sign-in as admin (v3.5.6, no applications yet).*
 
-## 6. Task 3 — AppProjects and the root Application
+## 7. Task 3 — AppProjects and the root Application
 
 The `platform` project and the root were the last Argo CD objects applied by hand; the root then created the `dso202` project from Git, which shows it is Synced and Healthy.
 
-- **Whitelist = what the chart renders.** `dso202` permits ConfigMap, Service, Deployment, StatefulSet and Job (the smoke-test hook). ServiceAccount was dropped because the chart renders none, and the database PVC needs no entry because the StatefulSet controller creates it. ReplicaSet and Pod were added later, with a comment, in Task 6 (section 13).
+- **Whitelist = what the chart renders.** `dso202` permits ConfigMap, Service, Deployment, StatefulSet and Job (the smoke-test hook). ServiceAccount was dropped because the chart renders none, and the database PVC needs no entry because the StatefulSet controller creates it. ReplicaSet and Pod were added later, with a comment, in Task 6 (section 14).
 - **No cluster-scoped kinds.** `clusterResourceWhitelist: []`; destinations are only `dso202-dev` and `dso202-staging`.
 - **Order.** `argocd/` was pushed and visible on GitHub (7ce3b4b) before `kubectl apply -f bootstrap/root`.
 - **Result.** AppProjects `default`, `platform` and `dso202` exist; `root` is Synced and Healthy; `dso202` appears in `argocd app get root` with tracking id `root:argoproj.io/AppProject:argocd/dso202`, so it was created by the root, not by hand.
 
-![Root Application resource tree](screenshots/task3-root-tree.png)
+![Root Application resource tree](docs/screenshots/task3-root-tree.png)
 
 *Figure 2. Root Application resource tree: root → dso202 AppProject, Synced and Healthy.*
 
-## 7. Task 4 — Sealed Secrets and the platform layer
+## 8. Task 4 — Sealed Secrets and the platform layer
 
 The Sealed Secrets controller, both namespaces, their quotas and RBAC, and the database credentials are all delivered from Git; the credentials exist in Git only as SealedSecrets.
 
@@ -146,11 +242,11 @@ The Sealed Secrets controller, both namespaces, their quotas and RBAC, and the d
 5. **Result.** All four Applications Synced and Healthy; in each namespace the SealedSecret reports SYNCED and the controller created `tasktracker-credentials` with four keys.
 6. **No plaintext in Git.** Every credential value was searched across all 35 commits on all refs, as plain text and as base64; every search returned 0. Only key names and counts were recorded. The `.env` files were then deleted.
 
-![Platform layer Healthy](screenshots/task4-platform-healthy.png)
+![Platform layer Healthy](docs/screenshots/task4-platform-healthy.png)
 
 *Figure 3. Platform layer Healthy: sealed-secrets, platform-dev and platform-staging under the root.*
 
-## 8. Task 5 — Deliver the workloads to dev and staging
+## 9. Task 5 — Deliver the workloads to dev and staging
 
 Dev deployed itself in wave order and passed its smoke test; staging waited at the gate until it was synchronised by hand, and both environments serve the application.
 
@@ -169,35 +265,31 @@ Dev deployed itself in wave order and passed its smoke test; staging waited at t
 - **Root before and after the first staging sync.** Before: root Synced/Healthy, child `tasktracker-staging` Synced/Missing. After `argocd app sync tasktracker-staging` (Succeeded in 1 m 18 s): everything Healthy. The brief expected the unsynced child to make the root not Healthy; in Argo CD 3.5.6 it stayed Healthy, and this was recorded as observed.
 - **CRUD in dev.** Create (HTTP 201), read after reload, update to done (200) and delete (204) at http://localhost:30080, each confirmed through `/api/tasks`.
 
-![All Applications Synced and Healthy](screenshots/task5-apps-list.png)
+![All Applications Synced and Healthy](docs/screenshots/task5-apps-list.png)
 
 *Figure 4. All six Applications Synced and Healthy.*
 
-![tasktracker-dev resource tree](screenshots/task5-dev-tree.png)
+![tasktracker-dev resource tree](docs/screenshots/task5-dev-tree.png)
 
 *Figure 5. tasktracker-dev resource tree.*
 
-![CRUD create](screenshots/task5-crud-create.png)
+![CRUD create](docs/screenshots/task5-crud-create.png)
 
 *Figure 6. CRUD in dev — create a task.*
 
-![CRUD read](screenshots/task5-crud-read.png)
+![CRUD update](docs/screenshots/task5-crud-update.png)
 
-*Figure 7. CRUD in dev — read after reload.*
+*Figure 7. CRUD in dev — update to done.*
 
-![CRUD update](screenshots/task5-crud-update.png)
+![CRUD delete](docs/screenshots/task5-crud-delete.png)
 
-*Figure 8. CRUD in dev — update to done.*
+*Figure 8. CRUD in dev — delete.*
 
-![CRUD delete](screenshots/task5-crud-delete.png)
+![Staging after first sync](docs/screenshots/task5-staging-after-sync.png)
 
-*Figure 9. CRUD in dev — delete.*
+*Figure 9. tasktracker-staging after its first manual sync.*
 
-![Staging after first sync](screenshots/task5-staging-after-sync.png)
-
-*Figure 10. tasktracker-staging after its first manual sync.*
-
-## 9. Task 6 — Access control for Argo CD users
+## 10. Task 6 — Access control for Argo CD users
 
 The `reviewer` account can read the `dso202` applications and nothing else; one committed RBAC line, re-applied with the bootstrap layer, added log access.
 
@@ -213,21 +305,21 @@ The `reviewer` account can read the `dso202` applications and nothing else; one 
 - **Logs rule.** `p, reviewer, logs, get, dso202/*, allow` was committed (67cdd30). After the push alone `can-i get logs` was still `no`; after `kubectl apply -k bootstrap/argocd --server-side --force-conflicts` it was `yes`. The ConfigMap belongs to the hand-applied bootstrap layer, not to the root (Q4, Q6).
 - **Finding.** Even with log permission, nobody (admin included) could see Pods for the Task Tracker apps: Argo CD filters an Application's resource tree through the project whitelist, which had no ReplicaSet or Pod. Both were added with a comment (b25d078), as brief Task 3 step 1 permits; the tree grew from 9 to 15 objects and the reviewer could read backend logs.
 
-![Reviewer sync denied](screenshots/task6-reviewer-sync-denied.png)
+![Reviewer sync denied](docs/screenshots/task6-reviewer-sync-denied.png)
 
-*Figure 11. Reviewer session: Sync refused.*
+*Figure 10. Reviewer session: Sync refused.*
 
-![Reviewer reading Pod logs](screenshots/task6-reviewer-logs.png)
+![Reviewer reading Pod logs](docs/screenshots/task6-reviewer-logs.png)
 
-*Figure 12. Reviewer session reading backend Pod logs after the logs rule.*
+*Figure 11. Reviewer session reading backend Pod logs after the logs rule.*
 
-## 10. Task 7 — A release, a faulty release, and recovery
+## 11. Task 7 — A release, a faulty release, and recovery
 
 Frontend 1.1 was released to dev and promoted through the staging gate; backend 1.1 failed in dev, was diagnosed from its log, recovered with `git revert`, fixed forward through values, and promoted as `v1.2.0`. Staging never ran the faulty backend.
 
 | PR | Change | Commit on `main` |
 | --- | --- | --- |
-| #1 | Build release 1.1 images (section 13) | c99df98 |
+| #1 | Build release 1.1 images (section 14) | c99df98 |
 | #2 | Frontend → `namgyelhuk708/dso202-frontend:1.1` | cdb08cc (tag `v1.1.0`) |
 | #3 | Staging `targetRevision` → `v1.1.0` | dbec60f |
 | #4 | Part A evidence | — |
@@ -256,35 +348,31 @@ Frontend 1.1 was released to dev and promoted through the staging gate; backend 
 - **Fix forward.** PR #7 set backend 1.1 again plus `CONFIG_LOADER_VERSION: "2"` as a value (contract C2): new Pod Ready with 0 restarts, smoke test passed.
 - **Promotion.** Tag `v1.2.0` on ae71687, PR #8, manual sync (Succeeded, 32 s). Staging's history is `v1.0.0`, `v1.1.0`, `v1.2.0` only, with no entry for bbadb35 or its revert.
 
-![Dev frontend 1.1](screenshots/task7-dev-frontend-1.1.png)
+![Dev frontend 1.1](docs/screenshots/task7-dev-frontend-1.1.png)
 
-*Figure 13. Dev serving frontend 1.1 ("Field Log v1.1").*
+*Figure 12. Dev serving frontend 1.1 ("Field Log v1.1").*
 
-![Staging still 1.0](screenshots/task7-staging-still-1.0.png)
+![Staging still 1.0](docs/screenshots/task7-staging-still-1.0.png)
 
-*Figure 14. Staging still on 1.0 while dev runs 1.1.*
+*Figure 13. Staging still on 1.0 while dev runs 1.1.*
 
-![Staging OutOfSync](screenshots/task7-staging-outofsync.png)
+![Staging OutOfSync](docs/screenshots/task7-staging-outofsync.png)
 
-*Figure 15. Staging OutOfSync after the promotion PR, waiting for a manual sync.*
+*Figure 14. Staging OutOfSync after the promotion PR, waiting for a manual sync.*
 
-![Staging OutOfSync still 1.0](screenshots/task7-staging-outofsync-still-1.0.png)
+![Staging OutOfSync still 1.0](docs/screenshots/task7-staging-outofsync-still-1.0.png)
 
-*Figure 16. Staging still serving 1.0 while OutOfSync.*
+*Figure 15. Staging still serving 1.0 while OutOfSync.*
 
-![Staging frontend 1.1](screenshots/task7-staging-frontend-1.1.png)
+![Dev Degraded](docs/screenshots/task7-dev-degraded.png)
 
-*Figure 17. Staging on frontend 1.1 after the manual sync.*
+*Figure 16. Dev Degraded during the faulty backend 1.1 release.*
 
-![Dev Degraded](screenshots/task7-dev-degraded.png)
+![Dev Healthy after revert](docs/screenshots/task7-dev-healthy-after-revert.png)
 
-*Figure 18. Dev Degraded during the faulty backend 1.1 release.*
+*Figure 17. Dev Healthy again after the revert.*
 
-![Dev Healthy after revert](screenshots/task7-dev-healthy-after-revert.png)
-
-*Figure 19. Dev Healthy again after the revert.*
-
-## 11. Task 8 — Drift, pruning and project guardrails
+## 12. Task 8 — Drift, pruning and project guardrails
 
 All four predictions held: drift in dev was reverted, drift in staging was reported but left alone, a removed file was pruned, and the project refused a kind it does not permit. Each prediction was committed and pushed before its drill, so the commit time proves it came first.
 
@@ -299,15 +387,15 @@ All four predictions held: drift in dev was reverted, drift in staging was repor
 - **Why staging ignored drill 4.** Staging reads the chart from tag `v1.2.0`, which has no `drill-quota.yaml`, and it has no automated sync, so a commit on `main` cannot reach it.
 - In drill 3 the first half used a forced refresh (7 s instead of about a minute); the removal half ran on normal polling. Both are noted in the evidence.
 
-![Drill 2 OutOfSync](screenshots/task8-drill2-outofsync.png)
+![Drill 2 OutOfSync](docs/screenshots/task8-drill2-outofsync.png)
 
-*Figure 20. Drill 2: staging OutOfSync after a manual scale, not reverted.*
+*Figure 18. Drill 2: staging OutOfSync after a manual scale, not reverted.*
 
-![Drill 4 not permitted](screenshots/task8-drill4-not-permitted.png)
+![Drill 4 not permitted](docs/screenshots/task8-drill4-not-permitted.png)
 
-*Figure 21. Drill 4: sync refused, ResourceQuota not permitted in project dso202.*
+*Figure 19. Drill 4: sync refused, ResourceQuota not permitted in project dso202.*
 
-## 12. Task 9 — Rebuild from Git (and Task 10 bonus)
+## 13. Task 9 — Rebuild from Git (and Task 10 bonus)
 
 The cluster was deleted and rebuilt from the repository plus the one backed-up sealing key: 575 s (9 min 35 s) from `kind create cluster` to a working dev frontend, about 5 minutes of it Argo CD re-pulling its own images.
 
@@ -325,19 +413,19 @@ Lost in the rebuild, as the brief expects: the database contents and the `review
 
 **Task 10 (bonus).** `tasktracker-dev` was converted to a two-source Application (8a1c060): the chart from `charts/tasktracker`, and the values through a second source with `ref: values`, referenced as `$values/environments/dev/values.yaml`. Both follow `main`, so the rendered manifests are unchanged. Separate sources are useful when the chart should be pinned to a release tag while environment values move on a branch, or when values live in a separate configuration repository with different reviewers.
 
-![Apps Healthy after rebuild](screenshots/task9-apps-healthy.png)
+![Apps Healthy after rebuild](docs/screenshots/task9-apps-healthy.png)
 
-*Figure 22. All six Applications Synced and Healthy after the rebuild.*
+*Figure 20. All six Applications Synced and Healthy after the rebuild.*
 
-![Dev working after rebuild](screenshots/task9-dev-working.png)
+![Dev working after rebuild](docs/screenshots/task9-dev-working.png)
 
-*Figure 23. Dev working after the rebuild (new task created).*
+*Figure 21. Dev working after the rebuild (new task created).*
 
-![Staging working after rebuild](screenshots/task9-staging-working.png)
+![Staging working after rebuild](docs/screenshots/task9-staging-working.png)
 
-*Figure 24. Staging working after the rebuild (new task created).*
+*Figure 22. Staging working after the rebuild (new task created).*
 
-## 13. Deviations from the brief
+## 14. Deviations from the brief
 
 Five points differ from the brief as written; each is recorded in the repository with its reason.
 
@@ -349,7 +437,7 @@ Five points differ from the brief as written; each is recorded in the repository
 | Single-node kind cluster | Docker had about 3.9 GB of memory; brief section 3.3 permits the single-node fallback. | `cluster/kind-cluster.yaml` header |
 | Root stayed Healthy before the first staging sync | The brief expected a never-synced child to keep the root from being Healthy; in Argo CD 3.5.6 it did not. Recorded as observed. | Evidence 5.7; Q3 |
 
-## 14. Written answers Q1–Q6
+## 15. Written answers Q1–Q6
 
 ### Q1 — Why `platform` is applied by hand and `dso202` by the root; the risk of `dso202` targeting `argocd`
 
@@ -411,7 +499,7 @@ At 22:50:43 the last wave (the frontend Deployment) had been applied, so everyth
 | Argo CD passwords | Read or set by hand | Local accounts disabled; SSO with group-based RBAC |
 | The cluster and access to it | kind and port-forwards by hand | Clusters as code (Terraform, Cluster API); UIs behind an ingress with TLS |
 
-## 15. GitOps principles, reflection and AI-use statement
+## 16. GitOps principles, reflection and AI-use statement
 
 Each of the four OpenGitOps principles is demonstrated by evidence from the running system, not only claimed.
 
@@ -429,4 +517,4 @@ Each of the four OpenGitOps principles is demonstrated by evidence from the runn
 - The project whitelist controls not only what Argo CD may deploy but also what it shows; being exact about kinds hid Pods and logs until ReplicaSet and Pod were added.
 - The pieces outside GitOps (bootstrap layer, sealing key, side-loaded images, passwords, database contents) are exactly what the rebuild had to handle by hand, which is why a production team automates or externalises each of them (Q6b).
 
-**AI-use statement.** An AI coding assistant (Claude Code) was used under my direction to run commands, write files, take screenshots and draft the written answers and Task 8 predictions from the repository's evidence. I reviewed, corrected and take responsibility for all submitted work. *(Adjust this statement to match the module's AI-use policy before submitting.)*
+**AI-use statement.** An AI coding assistant (Claude Code) was used under my direction to run commands, write files, take screenshots and draft the written answers and Task 8 predictions from the repository's evidence. I reviewed, corrected and take responsibility for all submitted work.
