@@ -25,10 +25,7 @@ images:
   database:
     tag: "1.0"
   backend:
-    # Release 1.1 (Task 7, Part B), self-built image (README, "Release
-    # images"): the repository changes together with the tag.
-    repository: namgyelhuk708/dso202-backend
-    tag: "1.1"
+    tag: "1.0"
   frontend:
     # Release 1.1 (Task 7, Part A). The tutor-issued 1.1 tag was never
     # published, so 1.1 comes from the self-built image (README, "Release
