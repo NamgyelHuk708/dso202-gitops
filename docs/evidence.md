@@ -2773,3 +2773,97 @@ The 8081 port-forward was restarted after the sync.
 ConfigMap `prune-drill` in `dso202-dev`; about a minute after the file is
 removed with `git rm` and pushed, `platform-dev` (which has `prune: true`) will
 delete the ConfigMap from the cluster.
+
+**Commands and observation.** The ConfigMap watch started at 15:15:37, before
+the first push (prediction committed at 15:15:24 as `c0d0936`).
+
+Add: `platform/dev/prune-drill.yaml` (Listing 16, unchanged) committed and
+pushed as `c1a81b9` at 15:15:37. After the push I ran
+`argocd app get platform-dev --refresh`, so this half did not wait for the
+60 s poll. The removal half below was left to normal polling.
+
+```console
+$ kubectl get configmap prune-drill -n dso202-dev
+NAME          DATA   AGE
+prune-drill   1      7s
+$ kubectl get configmap prune-drill -n dso202-dev -o jsonpath='{.data.purpose}{"\n"}{.metadata.annotations.argocd\.argoproj\.io/tracking-id}'
+Added to Git, then removed from Git; expected to disappear from the cluster
+platform-dev:/ConfigMap:dso202-dev/prune-drill
+$ argocd app get platform-dev   # resources
+Sync Status:        Synced to main (c1a81b9)
+Health Status:      Healthy
+GROUP                      KIND            NAMESPACE   NAME                     STATUS  HEALTH   HOOK  MESSAGE
+                           ConfigMap       dso202-dev  prune-drill              Synced                 configmap/prune-drill unchanged
+                           LimitRange      dso202-dev  namespace-limits         Synced                 
+                           Namespace                   dso202-dev               Synced                 
+                           ResourceQuota   dso202-dev  namespace-quota          Synced                 
+                           ServiceAccount  dso202-dev  readonly-viewer          Synced                 
+bitnami.com                SealedSecret    dso202-dev  tasktracker-credentials  Synced  Healthy        
+rbac.authorization.k8s.io  Role            dso202-dev  namespace-viewer         Synced                 
+rbac.authorization.k8s.io  RoleBinding     dso202-dev  readonly-viewer-binding  Synced                 
+```
+
+Remove:
+
+```console
+$ git rm platform/dev/prune-drill.yaml
+rm 'platform/dev/prune-drill.yaml'
+D  platform/dev/prune-drill.yaml
+$ git push origin main
+   c1a81b9..3636d6e  main -> main
+3636d6e 15:15:57 Task 8, drill 3: remove the throwaway ConfigMap from Git
+```
+
+`kubectl get configmap -n dso202-dev -w --output-watch-events` (timestamped, whole drill):
+
+```console
+15:15:37  EVENT      NAME                         DATA   AGE
+15:15:37  ADDED      kube-root-ca.crt             1      16h
+15:15:37  ADDED      tasktracker-config           7      16h
+15:15:37  ADDED      tasktracker-frontend-nginx   1      16h
+15:15:44  ADDED      prune-drill                  1      0s
+15:17:29  MODIFIED   prune-drill                  1      105s
+15:17:29  DELETED    prune-drill                  1      105s
+```
+
+```console
+$ kubectl get configmap prune-drill -n dso202-dev
+Error from server (NotFound): configmaps "prune-drill" not found
+$ argocd app get platform-dev
+Sync Status:        Synced to main (3636d6e)
+Health Status:      Healthy
+last operation: {"automated":true} Succeeded prune=true finished 2026-11-28T09:17:30Z
+$ kubectl get namespace dso202-dev -o jsonpath="{.metadata.annotations.argocd\.argoproj\.io/sync-options}"
+Prune=false
+$ argocd app get platform-dev | grep -E 'GROUP|prune-drill'   # the only remaining row is the last sync's result
+GROUP                      KIND            NAMESPACE   NAME                     STATUS     HEALTH   HOOK  MESSAGE
+                           ConfigMap       dso202-dev  prune-drill              Succeeded  Pruned         pruned
+$ kubectl get application platform-dev -n argocd -o jsonpath='{range .status.resources[*]}{.kind}/{.name} {end}'   # live resources
+LimitRange/namespace-limits Namespace/dso202-dev ResourceQuota/namespace-quota ServiceAccount/readonly-viewer SealedSecret/tasktracker-credentials Role/namespace-viewer RoleBinding/readonly-viewer-binding
+```
+
+| Time | Event |
+|---|---|
+| 15:15:37 | file pushed (`c1a81b9`), followed by a manual refresh |
+| 15:15:44 | ConfigMap `prune-drill` created by `platform-dev` (tracking id `platform-dev:/ConfigMap:dso202-dev/prune-drill`) |
+| 15:15:57 | file removed with `git rm`, pushed (`3636d6e`), no refresh |
+| 15:17:29 | ConfigMap deleted by an automated sync with `prune=true`, 92 s after the push (60 s poll plus 10 s jitter, then the sync) |
+
+**Conclusion:** The prediction held. Adding the file created the object,
+and removing it from Git deleted it, because `platform-dev` has
+`syncPolicy.automated.prune: true` (Listing 10). Git is the complete
+desired state (principle 1), and reconciliation removes what Git no longer
+declares (principle 4), not only what it adds or changes.
+
+**Why the namespace would survive (explained, not tested):**
+`platform/dev/namespace.yaml` (Listing 11) carries the annotation
+`argocd.argoproj.io/sync-options: Prune=false`, live on the namespace above.
+If that file were deleted from Git, Argo CD would mark the Namespace as
+OutOfSync, an extra live object no longer in Git, but would skip it when
+pruning. Pruning a namespace deletes everything inside it: the workloads,
+the database PVC, the Secret decrypted from the SealedSecret, and the quota.
+A deleted line in Git must not be able to cause that, so removing the
+namespace stays a deliberate manual step.
+
+**Restore:** done by the second commit. `platform-dev` is Synced and
+Healthy at `3636d6e`, and the namespace and its contents are untouched.
