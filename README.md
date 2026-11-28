@@ -70,16 +70,97 @@ output: `docs/evidence.md`, "Task 7 preparation".
 
 ## Build from an empty machine
 
-> TODO (Task 9): the exact command sequence practised in the rebuild.
+This is the exact sequence used in the Task 9 rebuild (`docs/evidence.md`,
+Task 9). It took 9 min 35 s from `kind create cluster` to a working dev
+frontend. It needs the tools in the pinned-versions table, `docker login`,
+qemu binfmt for arm64 (the Task Tracker images are arm64-only), and the
+sealing-key backup at `../dso202-keys/sealing-key.backup.yaml`, kept outside
+this repository.
 
 ```bash
+git clone https://github.com/NamgyelHuk708/dso202-gitops.git
+cd dso202-gitops
+
+# 1. Cluster: one node; host 127.0.0.1:30080 -> NodePort 30080 (dev frontend).
 kind create cluster --name dso202-gitops --config cluster/kind-cluster.yaml
-# ... completed in Task 9
+
+# 2. Workload images. A hand step outside GitOps: the images use
+#    imagePullPolicy: Never, so every image the repo references is loaded into
+#    the node (pull with --platform linux/arm64 first if it is not on the host).
+for i in sarojsanyasi/dso202-db:1.0 \
+         sarojsanyasi/dso202-backend:1.0 sarojsanyasi/dso202-frontend:1.0 \
+         namgyelhuk708/dso202-backend:1.1 namgyelhuk708/dso202-frontend:1.1 \
+         busybox:1.37; do
+  kind load docker-image "$i" --name dso202-gitops
+done
+
+# 3. Sealing key, BEFORE the Sealed Secrets controller exists, so the
+#    controller finds it at start-up and the committed SealedSecrets decrypt.
+#    (If apply complains about resourceVersion/uid: strip resourceVersion, uid
+#    and creationTimestamp into a temporary copy outside the repo, apply it,
+#    delete the copy.)
+kubectl create namespace sealed-secrets
+kubectl apply -f ../dso202-keys/sealing-key.backup.yaml
+
+# 4. Bootstrap layer: Argo CD (server-side apply: the ApplicationSet CRD is too
+#    large for client-side apply), then the platform project and the root.
+kubectl apply -k bootstrap/argocd --server-side --force-conflicts
+kubectl wait --for=condition=Available deployment --all -n argocd --timeout=300s
+kubectl rollout status statefulset/argocd-application-controller -n argocd --timeout=300s
+kubectl apply -f bootstrap/root
+# Nothing else is applied by hand. Watch the waves:
+#   sealed-secrets (-2) -> platform-dev/-staging (-1) -> tasktracker-dev (0)
+kubectl get applications -n argocd -w
+
+# 5. Sign in. Port 8443, not the brief's 8080 (see "Local port note"); the
+#    admin password is new on every install.
+kubectl port-forward svc/argocd-server -n argocd 8443:443 &
+argocd login localhost:8443 --username admin --insecure \
+  --password "$(argocd admin initial-password -n argocd | head -n1)"
+
+# 6. Staging is manual by design: sync it once, then reach it on 8081.
+argocd app sync tasktracker-staging
+kubectl port-forward -n dso202-staging svc/tasktracker-frontend 8081:8080 &
+#    (restart this port-forward after every staging sync that replaces the
+#    frontend Pod)
+
+# 7. Verify: dev http://localhost:30080, staging http://localhost:8081.
+kubectl get applications -n argocd        # all six Synced and Healthy
+kubectl get job -A                        # both smoke tests Complete
+
+# 8. Take a fresh key backup from the new cluster.
+(umask 077; kubectl get secret -n sealed-secrets \
+   -l sealedsecrets.bitnami.com/sealed-secrets-key -o yaml \
+   > ../dso202-keys/sealing-key.backup.yaml)
+chmod 600 ../dso202-keys/sealing-key.backup.yaml
 ```
+
+Not restored by these steps: the database contents, and the `reviewer`
+password. The account and its RBAC come back from Git, but the password
+must be set again with
+`argocd account update-password --account reviewer`.
 
 ## Clean-up
 
-> TODO (Task 9).
+```bash
+# Stop the port-forwards started above.
+pkill -f 'kubectl port-forward svc/argocd-server -n argocd 8443:443'
+pkill -f 'kubectl port-forward -n dso202-staging svc/tasktracker-frontend 8081:8080'
+
+# Delete the whole environment: cluster, Argo CD, both environments, all data.
+# Take a key backup first if the cluster will ever be rebuilt (step 8 above).
+kind delete cluster --name dso202-gitops
+
+# Optional: remove the CLI contexts and the local images.
+argocd context --delete localhost:8443
+argocd context --delete reviewer
+docker image rm namgyelhuk708/dso202-frontend:1.1 namgyelhuk708/dso202-backend:1.1
+```
+
+Do **not** delete the `root` Application (or any Application) to clean up
+inside a running cluster: its finalizer cascades and deletes every child
+Application and its workloads. Delete the cluster instead. The sealing-key
+backup in `../dso202-keys/` is never deleted as part of clean-up.
 
 ## How credentials are handled
 
