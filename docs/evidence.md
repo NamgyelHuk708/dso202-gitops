@@ -2876,3 +2876,197 @@ with a "resource :ResourceQuota is not permitted in project dso202" error and
 create nothing, while the running dev workloads stay Healthy and
 `tasktracker-staging` is not affected at all (it renders the chart from tag
 `v1.2.0`); reverting the commit returns dev to Synced and Healthy.
+
+**Commands and observation.** The Applications watch started at 15:18:16,
+before the push (prediction committed at 15:18:03 as `91504a4`).
+`charts/tasktracker/templates/drill-quota.yaml` (Listing 17, unchanged) was
+committed and pushed straight to `main` as `6f61dd1` at 15:18:16, with no manual
+refresh. `helm template` now rendered `1 kind: ResourceQuota` as well as the
+usual kinds.
+
+`kubectl get applications -n argocd -w` (timestamped, state changes only):
+
+```console
+15:18:16  NAME                  SYNC STATUS   HEALTH STATUS
+15:18:16  root                  Synced        Healthy
+15:18:16  tasktracker-dev       Synced        Healthy
+15:18:16  tasktracker-staging   Synced        Healthy
+15:18:30  tasktracker-dev       OutOfSync     Healthy
+15:19:32  tasktracker-dev       Synced        Healthy
+```
+
+```console
+# at 15:18:42
+$ argocd app get tasktracker-dev
+Name:               argocd/tasktracker-dev
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-dev
+URL:                https://localhost:8443/applications/tasktracker-dev
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           main
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/dev/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Automated (Prune)
+Sync Status:        OutOfSync from main (6f61dd1)
+Health Status:      Healthy
+
+GROUP  KIND           NAMESPACE   NAME                        STATUS   HEALTH   HOOK  MESSAGE
+       ResourceQuota  dso202-dev  drill-quota                 Unknown  Missing        resource :ResourceQuota is not permitted in project dso202
+       ConfigMap      dso202-dev  tasktracker-config          Synced                  
+       ConfigMap      dso202-dev  tasktracker-frontend-nginx  Synced                  
+       Service        dso202-dev  tasktracker-backend         Synced   Healthy        
+       Service        dso202-dev  tasktracker-db              Synced   Healthy        
+       Service        dso202-dev  tasktracker-frontend        Synced   Healthy        
+apps   Deployment     dso202-dev  tasktracker-backend         Synced   Healthy        
+apps   Deployment     dso202-dev  tasktracker-frontend        Synced   Healthy        
+apps   StatefulSet    dso202-dev  tasktracker-db              Synced   Healthy        
+batch  Job            dso202-dev  tasktracker-smoke-test               Healthy        
+
+$ kubectl get applications -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+platform-dev          Synced        Healthy
+platform-staging      Synced        Healthy
+root                  Synced        Healthy
+sealed-secrets        Synced        Healthy
+tasktracker-dev       OutOfSync     Healthy
+tasktracker-staging   Synced        Healthy
+
+$ kubectl get application tasktracker-dev -n argocd -o jsonpath='{range .status.conditions[*]}{.type}: {.message}{"\n"}{end}'
+
+$ kubectl get application tasktracker-dev -n argocd -o jsonpath='{.status.operationState.phase}: {.status.operationState.message}{"\n"}'
+Running: one or more synchronization tasks are not valid: resource :ResourceQuota is not permitted in project dso202. Retrying attempt #1 at 9:18AM.
+
+$ kubectl get resourcequota -n dso202-dev
+NAME              REQUEST                                                                                                                          LIMIT                                       AGE
+namespace-quota   count/configmaps: 3/10, count/secrets: 1/10, count/services: 3/5, pods: 3/10, requests.cpu: 250m/1, requests.memory: 320Mi/1Gi   limits.cpu: 1/2, limits.memory: 896Mi/2Gi   16h
+
+$ kubectl get deploy,sts -n dso202-dev
+NAME                                   READY   UP-TO-DATE   AVAILABLE   AGE
+deployment.apps/tasktracker-backend    1/1     1            1           16h
+deployment.apps/tasktracker-frontend   1/1     1            1           16h
+
+NAME                              READY   AGE
+statefulset.apps/tasktracker-db   1/1     16h
+
+$ curl -s http://localhost:30080/api/status
+{"status":"ok","db":"connected"}
+```
+
+**The exact message:**
+
+```text
+resource :ResourceQuota is not permitted in project dso202
+```
+
+The sync operation reported it as `one or more synchronization tasks are not
+valid: resource :ResourceQuota is not permitted in project dso202. Retrying
+attempt #1`. The whole sync was refused, not just the quota: nothing was
+applied, `drill-quota` shows as `Missing`, and only the platform's own
+`namespace-quota` exists. The running workloads were untouched, so dev
+stayed `Healthy` and kept serving (`db: connected`) while `OutOfSync`.
+
+![tasktracker-dev OutOfSync from main (6f61dd1): drill-quota Missing; sync "not valid: resource :ResourceQuota is not permitted in project dso202"](screenshots/task8-drill4-not-permitted.png)
+
+**Staging is unaffected:**
+
+```console
+$ argocd app get tasktracker-staging | sed -n '/^Sync Status/,/^Health/p'
+Sync Status:        Synced to v1.2.0 (ae71687)
+Health Status:      Healthy
+
+$ kubectl get application tasktracker-staging -n argocd -o jsonpath='{.spec.source.targetRevision} -> {.status.sync.revision}{"\n"}'
+v1.2.0 -> ae71687f05782b75713b7fdd7de6988872dfcdd0
+
+$ git ls-tree --name-only v1.2.0 charts/tasktracker/templates/
+charts/tasktracker/templates/NOTES.txt
+charts/tasktracker/templates/_helpers.tpl
+charts/tasktracker/templates/backend-deployment.yaml
+charts/tasktracker/templates/backend-service.yaml
+charts/tasktracker/templates/configmap.yaml
+charts/tasktracker/templates/db-service.yaml
+charts/tasktracker/templates/db-statefulset.yaml
+charts/tasktracker/templates/frontend-deployment.yaml
+charts/tasktracker/templates/frontend-nginx-configmap.yaml
+charts/tasktracker/templates/frontend-service.yaml
+charts/tasktracker/templates/smoke-test-job.yaml
+
+$ git ls-tree --name-only main charts/tasktracker/templates/ | grep drill
+charts/tasktracker/templates/drill-quota.yaml
+
+$ kubectl get resourcequota -n dso202-staging -o name
+resourcequota/namespace-quota
+```
+
+`tasktracker-staging` renders the chart from the tag `v1.2.0` (`ae71687`),
+which does not contain `drill-quota.yaml`; the file exists only on `main`.
+A tag never moves, so a commit to `main` cannot change what staging deploys
+until someone promotes it. Staging also has no automated sync. It stayed
+`Synced`/`Healthy` throughout the watch.
+
+**Conclusion:** The prediction held. The `dso202` AppProject's
+`namespaceResourceWhitelist` (Listing 8, Task 3) does not list
+ResourceQuota, so Argo CD refuses the sync of any Application in that project
+that renders one, whoever committed it. The workload chart cannot loosen its
+own namespace limits (chart contract C8: quotas belong to the platform
+layer). Staging was protected twice: by tracking an immutable tag, and by
+having no automated sync.
+
+**Restore:**
+
+```console
+$ git revert --no-edit 6f61dd1
+[main fcf7cc0] Revert "Task 8, drill 4: add a ResourceQuota to the workload chart"
+ Date: Sat Nov 28 15:19:05 2026 +0600
+$ git push origin main
+   6f61dd1..fcf7cc0  main -> main
+fcf7cc0 15:19:05 Revert "Task 8, drill 4: add a ResourceQuota to the workload chart"
+```
+
+Dev returned to `Synced`/`Healthy` at 15:19:32, 27 s after the revert was
+pushed:
+
+```console
+# at 15:28:40
+$ kubectl get applications -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+platform-dev          Synced        Healthy
+platform-staging      Synced        Healthy
+root                  Synced        Healthy
+sealed-secrets        Synced        Healthy
+tasktracker-dev       Synced        Healthy
+tasktracker-staging   Synced        Healthy
+
+$ argocd app get tasktracker-dev | sed -n '/^Sync Status/,/^Health/p'
+Sync Status:        Synced to main (fcf7cc0)
+Health Status:      Healthy
+
+$ kubectl get application tasktracker-dev -n argocd -o jsonpath='last operation: {.status.operationState.phase} (finished {.status.operationState.finishedAt}): {.status.operationState.message}{"\n"}'
+last operation: Failed (finished 2026-11-28T09:26:32Z): one or more synchronization tasks are not valid: resource :ResourceQuota is not permitted in project dso202 (retried 5 times).
+
+$ kubectl get resourcequota -n dso202-dev -o name
+resourcequota/namespace-quota
+
+$ git ls-tree --name-only main charts/tasktracker/templates/ | grep -c drill
+0
+
+$ git log --oneline -3
+fcf7cc0 Revert "Task 8, drill 4: add a ResourceQuota to the workload chart"
+6f61dd1 Task 8, drill 4: add a ResourceQuota to the workload chart
+91504a4 Task 8, drill 4: prediction (committed before the drill)
+```
+
+The revert brought Git back in line with the live state, which had never
+changed, so no new sync was needed. The last operation shown is still the
+rejected one, which gave up after 5 retries at 09:26:32Z (15:26:32 local).
+
+### Task 8 summary
+
+| Drill | Prediction committed | Held? | Setting that explains it |
+|---|---|---|---|
+| 1. Scale dev backend to 3 | `f57d18d` 15:10:23 | Yes (reverted in < 1 s) | `tasktracker-dev`: `automated.selfHeal: true` |
+| 2. Scale staging backend to 3 | `bae1a59` 15:12:54 | Yes (OutOfSync, diff `3` vs `1`, not reverted) | `tasktracker-staging`: no `automated` block |
+| 3. Add then `git rm` a ConfigMap | `c0d0936` 15:15:24 | Yes (created, then pruned 92 s after the push) | `platform-dev`: `automated.prune: true`; namespace protected by `Prune=false` |
+| 4. ResourceQuota in the chart | `91504a4` 15:18:03 | Yes (sync refused; staging untouched) | `dso202` project whitelist; staging pinned to `v1.2.0` |
