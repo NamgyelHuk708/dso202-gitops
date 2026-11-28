@@ -26,7 +26,8 @@ spec:
     # A tag always resolves to the same commit, so this Application cannot
     # change meaning until a commit edits this line. Promotion to staging is
     # therefore a reviewed change to this value, followed by a manual sync.
-    targetRevision: v1.0.0
+    # v1.1.0 (Task 7, Part A): frontend 1.1, proven in dev first.
+    targetRevision: v1.1.0
     path: charts/tasktracker
     helm:
       releaseName: tasktracker
