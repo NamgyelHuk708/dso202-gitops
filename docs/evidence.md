@@ -1918,3 +1918,638 @@ $ gh pr list --state all
 #2  MERGED  release: frontend 1.1  [release/frontend-1.1]  merged 2026-11-28T08:46:12Z  -> cdb08cc
 #1  MERGED  build: add release 1.1 images  [build/release-1.1-images]  merged 2026-11-28T08:34:54Z  -> c99df98
 ```
+
+
+## Task 7 Part B
+
+Recorded 2026-11-28. Every change went through a branch and a pull request,
+squash-merged with `gh pr merge --squash --delete-branch`. Times are local
+(+06:00). A timestamped `kubectl get pods -n dso202-dev -w` and
+`kubectl get applications -n argocd -w` ran for the whole of Part B.
+
+### 7B.1 Backend 1.1 released (PR #5), the bad commit
+
+Branch `release/backend-1.1`: `images.backend` set to
+`namgyelhuk708/dso202-backend:1.1` (repository and tag) in both values files.
+`helm lint` was clean. Merged at 14:53:10.
+
+**Bad commit: `bbadb35` (`bbadb35c731d96026c273a121c3746f6998975e9`)**, the squash commit of PR #5 on
+`main`. Staging was unaffected: it reads the tag `v1.1.0`.
+
+### 7B.2 Observation, without intervening (14:53:10 to 14:56:30)
+
+Pods (watch, backend and smoke test only, repeated lines removed):
+
+```console
+14:52:55  EVENT   NAME                                    PHASE       READY   RESTARTS   WAITING   IMAGE
+14:52:55  ADDED   tasktracker-backend-584654f6c8-jk6xv    Running     true    1          <none>    sarojsanyasi/dso202-backend:1.0
+14:52:55  ADDED   tasktracker-smoke-test-2v87r            Succeeded   false   0          <none>    busybox:1.37
+14:53:25  ADDED   tasktracker-backend-557f7d994-xwh24     Pending     <none>   <none>     <none>    namgyelhuk708/dso202-backend:1.1
+14:53:25  MODIFIED   tasktracker-backend-557f7d994-xwh24     Pending     false    0          ContainerCreating   namgyelhuk708/dso202-backend:1.1
+14:53:25  MODIFIED   tasktracker-backend-557f7d994-xwh24     Running     false    0          <none>              namgyelhuk708/dso202-backend:1.1
+14:53:26  MODIFIED   tasktracker-backend-557f7d994-xwh24     Running     false    1          <none>              namgyelhuk708/dso202-backend:1.1
+14:53:28  MODIFIED   tasktracker-backend-557f7d994-xwh24     Running     false    1          CrashLoopBackOff    namgyelhuk708/dso202-backend:1.1
+14:53:39  MODIFIED   tasktracker-backend-557f7d994-xwh24     Running     false    2          <none>              namgyelhuk708/dso202-backend:1.1
+14:53:41  MODIFIED   tasktracker-backend-557f7d994-xwh24     Running     false    2          CrashLoopBackOff    namgyelhuk708/dso202-backend:1.1
+14:54:02  MODIFIED   tasktracker-backend-557f7d994-xwh24     Running     false    3          <none>              namgyelhuk708/dso202-backend:1.1
+14:54:04  MODIFIED   tasktracker-backend-557f7d994-xwh24     Running     false    3          CrashLoopBackOff    namgyelhuk708/dso202-backend:1.1
+14:54:43  MODIFIED   tasktracker-backend-557f7d994-xwh24     Running     false    4          <none>              namgyelhuk708/dso202-backend:1.1
+14:54:44  MODIFIED   tasktracker-backend-557f7d994-xwh24     Running     false    4          CrashLoopBackOff    namgyelhuk708/dso202-backend:1.1
+14:56:10  MODIFIED   tasktracker-backend-557f7d994-xwh24     Running     false    5          <none>              namgyelhuk708/dso202-backend:1.1
+14:56:12  MODIFIED   tasktracker-backend-557f7d994-xwh24     Running     false    5          CrashLoopBackOff    namgyelhuk708/dso202-backend:1.1
+```
+
+Applications (watch):
+
+```console
+14:52:55  root                  Synced        Healthy
+14:52:55  tasktracker-dev       Synced        Healthy
+14:53:22  tasktracker-dev       OutOfSync     Healthy
+14:53:25  tasktracker-dev       Synced        Progressing
+14:53:25  root                  Synced        Progressing
+14:55:26  tasktracker-dev       Synced        Degraded
+14:55:26  root                  Synced        Degraded
+```
+
+The frontend was probed every 10 s during the incident:
+
+```console
+14:53:33  page=200  api/status={"status":"ok","db":"connected"}
+...
+14:57:14  page=200  api/status={"status":"ok","db":"connected"}
+14:57:24  page=200  api/status={"status":"ok","db":"connected"}
+```
+
+(all 24 probes: `page=200`, `{"status":"ok","db":"connected"}`)
+
+State at 14:56:30, after more than 3 minutes:
+
+```console
+$ kubectl get pods -n dso202-dev
+NAME                                    READY   STATUS             RESTARTS      AGE
+tasktracker-backend-557f7d994-xwh24     0/1     CrashLoopBackOff   5 (38s ago)   3m23s
+tasktracker-backend-584654f6c8-jk6xv    1/1     Running            1 (48m ago)   16h
+tasktracker-db-0                        1/1     Running            1 (48m ago)   16h
+tasktracker-frontend-598ff64f97-l42zq   1/1     Running            0             10m
+tasktracker-smoke-test-2v87r            0/1     Completed          0             10m
+```
+
+```console
+$ kubectl get applications -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+platform-dev          Synced        Healthy
+platform-staging      Synced        Healthy
+root                  Synced        Degraded
+sealed-secrets        Synced        Healthy
+tasktracker-dev       Synced        Degraded
+tasktracker-staging   Synced        Healthy
+```
+
+```console
+$ argocd app get tasktracker-dev
+Name:               argocd/tasktracker-dev
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-dev
+URL:                https://localhost:8443/applications/tasktracker-dev
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           main
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/dev/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Automated (Prune)
+Sync Status:        Synced to main (bbadb35)
+Health Status:      Degraded
+
+GROUP  KIND         NAMESPACE   NAME                        STATUS  HEALTH    HOOK  MESSAGE
+       ConfigMap    dso202-dev  tasktracker-config          Synced                  configmap/tasktracker-config unchanged
+       ConfigMap    dso202-dev  tasktracker-frontend-nginx  Synced                  configmap/tasktracker-frontend-nginx unchanged
+       Service      dso202-dev  tasktracker-backend         Synced  Healthy         service/tasktracker-backend unchanged
+       Service      dso202-dev  tasktracker-frontend        Synced  Healthy         service/tasktracker-frontend unchanged
+       Service      dso202-dev  tasktracker-db              Synced  Healthy         service/tasktracker-db unchanged
+apps   StatefulSet  dso202-dev  tasktracker-db              Synced  Healthy         partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-dev  tasktracker-backend         Synced  Degraded        Deployment "tasktracker-backend" exceeded its progress deadline
+apps   Deployment   dso202-dev  tasktracker-frontend        Synced  Healthy         
+batch  Job          dso202-dev  tasktracker-smoke-test              Healthy         
+```
+
+```console
+$ kubectl get deploy tasktracker-backend -n dso202-dev -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+Available=True MinimumReplicasAvailable: Deployment has minimum availability.
+Progressing=False ProgressDeadlineExceeded: ReplicaSet "tasktracker-backend-557f7d994" has timed out progressing.
+```
+
+```console
+$ kubectl get job tasktracker-smoke-test -n dso202-dev -o jsonpath='{.metadata.creationTimestamp}{"  "}{.status.completionTime}{"\n"}'
+2026-11-28T08:46:40Z  2026-11-28T08:46:46Z
+```
+
+```console
+$ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:30080/
+200
+```
+
+```console
+$ curl -s http://localhost:30080/api/tasks | head -c 120; echo
+[{"id":1,"title":"Set up kind cluster","description":"Bring up the local cluster from Practical 1","status":"done","crea
+```
+
+| Question | Observation |
+|---|---|
+| New backend Pod | `tasktracker-backend-557f7d994-xwh24` (1.1): CrashLoopBackOff, never Ready, 5 restarts in 3 min |
+| Old backend Pod | `tasktracker-backend-584654f6c8-jk6xv` (1.0): Running and Ready throughout; the rolling update never removes it, because the new Pod never becomes Ready |
+| Sync status / health | `Synced` to `bbadb35` from 14:53:25; `Progressing` until 14:55:26, then **`Degraded`** (121 s, `progressDeadlineSeconds: 120`, `ProgressDeadlineExceeded`). The root reports `Degraded` too (Listing 4 health check). |
+| Smoke test | **Did not run.** The Job is still the one from 14:46:40 (Part A). The sync waits for wave 1 (backend) to become Healthy, so wave 2 and the PostSync hook are never reached, and the sync operation retries ("one or more synchronization tasks completed unsuccessfully. Retrying attempt #3"). |
+| localhost:30080 | **Still responds**: HTTP 200 and `db: connected` on every probe, because the old 1.0 backend Pod keeps serving behind the Service |
+
+![tasktracker-dev Degraded, Synced to main (bbadb35); backend Deployment Degraded; last sync still retrying](screenshots/task7-dev-degraded.png)
+
+### 7B.3 Diagnosis with kubectl
+
+```console
+$ kubectl get pods -n dso202-dev
+NAME                                    READY   STATUS             RESTARTS      AGE
+tasktracker-backend-557f7d994-xwh24     0/1     CrashLoopBackOff   5 (55s ago)   3m40s
+tasktracker-backend-584654f6c8-jk6xv    1/1     Running            1 (48m ago)   16h
+tasktracker-db-0                        1/1     Running            1 (48m ago)   16h
+tasktracker-frontend-598ff64f97-l42zq   1/1     Running            0             10m
+tasktracker-smoke-test-2v87r            0/1     Completed          0             10m
+```
+
+```console
+$ kubectl describe pod tasktracker-backend-557f7d994-xwh24 -n dso202-dev
+Name:             tasktracker-backend-557f7d994-xwh24
+Namespace:        dso202-dev
+Priority:         0
+Service Account:  default
+Node:             control-plane/172.26.0.2
+Start Time:       Sat, 28 Nov 2026 14:53:25 +0600
+Labels:           app.kubernetes.io/component=backend
+                  app.kubernetes.io/environment=dev
+                  app.kubernetes.io/instance=tasktracker
+                  app.kubernetes.io/managed-by=Helm
+                  app.kubernetes.io/name=tasktracker
+                  app.kubernetes.io/part-of=tasktracker
+                  app.kubernetes.io/version=1.0
+                  helm.sh/chart=tasktracker-0.2.0
+                  pod-template-hash=557f7d994
+Annotations:      checksum/config: 5d878f4377332586edb1814dbb87831d1b98b8a7b3773727711918391841f57d
+Status:           Running
+IP:               10.244.0.23
+IPs:
+  IP:           10.244.0.23
+Controlled By:  ReplicaSet/tasktracker-backend-557f7d994
+Containers:
+  backend:
+    Container ID:   containerd://5e7ed9f8ba2d91ba5683362195ed96e9a6a63724295746f7ec715178e24250bd
+    Image:          namgyelhuk708/dso202-backend:1.1
+    Image ID:       sha256:80d5ff269f9b996d5e8308092abc8a7c67170d42c6d0d94099419db165d9bc68
+    Port:           8080/TCP (http)
+    Host Port:      0/TCP (http)
+    State:          Waiting
+      Reason:       CrashLoopBackOff
+    Last State:     Terminated
+      Reason:       Error
+      Exit Code:    1
+      Started:      Sat, 28 Nov 2026 14:56:10 +0600
+      Finished:     Sat, 28 Nov 2026 14:56:10 +0600
+    Ready:          False
+    Restart Count:  5
+    Limits:
+      cpu:     300m
+      memory:  256Mi
+    Requests:
+      cpu:      100m
+      memory:   128Mi
+    Readiness:  http-get http://:http/api/status delay=10s timeout=5s period=10s successThreshold=1 failureThreshold=3
+    Environment Variables from:
+      tasktracker-config       ConfigMap  Optional: false
+      tasktracker-credentials  Secret     Optional: false
+    Environment:               <none>
+    Mounts:
+      /var/run/secrets/kubernetes.io/serviceaccount from kube-api-access-94zwd (ro)
+Conditions:
+  Type                        Status
+  PodReadyToStartContainers   True 
+  Initialized                 True 
+  Ready                       False 
+  ContainersReady             False 
+  PodScheduled                True 
+Volumes:
+  kube-api-access-94zwd:
+    Type:                    Projected (a volume that contains injected data from multiple sources)
+    TokenExpirationSeconds:  3607
+    ConfigMapName:           kube-root-ca.crt
+    Optional:                false
+    DownwardAPI:             true
+QoS Class:                   Burstable
+Node-Selectors:              <none>
+Tolerations:                 node.kubernetes.io/not-ready:NoExecute op=Exists for 300s
+                             node.kubernetes.io/unreachable:NoExecute op=Exists for 300s
+Events:
+  Type     Reason     Age                   From               Message
+  ----     ------     ----                  ----               -------
+  Normal   Scheduled  3m40s                 default-scheduler  Successfully assigned dso202-dev/tasktracker-backend-557f7d994-xwh24 to control-plane
+  Normal   Pulled     55s (x6 over 3m40s)   kubelet            spec.containers{backend}: Container image "namgyelhuk708/dso202-backend:1.1" already present on machine and can be accessed by the pod
+  Normal   Created    55s (x6 over 3m40s)   kubelet            spec.containers{backend}: Container created
+  Normal   Started    55s (x6 over 3m40s)   kubelet            spec.containers{backend}: Container started
+  Warning  BackOff    53s (x10 over 3m38s)  kubelet            spec.containers{backend}: Back-off restarting failed container backend in pod tasktracker-backend-557f7d994-xwh24_dso202-dev(8c1028a0-d6d7-453f-bb29-ae9cec5fc4c3)
+```
+
+```console
+$ kubectl logs tasktracker-backend-557f7d994-xwh24 -n dso202-dev
+[config] FATAL: backend 1.1 requires environment variable CONFIG_LOADER_VERSION=2 (got: '<unset>'); refusing to start
+
+$ kubectl logs tasktracker-backend-557f7d994-xwh24 -n dso202-dev --previous
+[config] FATAL: backend 1.1 requires environment variable CONFIG_LOADER_VERSION=2 (got: '<unset>'); refusing to start
+```
+
+**The log line:**
+
+```text
+[config] FATAL: backend 1.1 requires environment variable CONFIG_LOADER_VERSION=2 (got: '<unset>'); refusing to start
+```
+
+The container exits with code 1 at start-up. `Environment: <none>` in the
+describe output confirms that no such variable is set (only the ConfigMap and
+Secret are loaded through `envFrom`).
+
+### 7B.4 Argo CD rollback is refused
+
+```console
+$ argocd app history tasktracker-dev
+SOURCE  https://github.com/NamgyelHuk708/dso202-gitops.git
+ID      DATE                           REVISION
+0       2026-11-27 22:51:02 +0600 +06  main (bc90220)
+1       2026-11-28 14:46:46 +0600 +06  main (cdb08cc)
+
+$ argocd app rollback tasktracker-dev
+{"level":"fatal","msg":"rpc error: code = FailedPrecondition desc = rollback cannot be initiated when auto-sync is enabled","time":"2026-11-28T14:57:12+06:00"}
+(exit code 20)
+```
+
+`bbadb35` has no history entry, because that sync never succeeded. Nothing
+changed in the cluster.
+
+### 7B.5 Recovery through Git: revert (PR #6)
+
+```console
+$ git checkout -b revert/backend-1.1
+$ git revert --no-edit bbadb35
+[revert/backend-1.1 4a31dc5] Revert "Release backend 1.1 to dev (staging stays on v1.1.0) (#5)"
+ Date: Sat Nov 28 14:57:20 2026 +0600
+ 2 files changed, 2 insertions(+), 8 deletions(-)
+$ git show --stat HEAD
+4a31dc5 Revert "Release backend 1.1 to dev (staging stays on v1.1.0) (#5)"
+
+This reverts commit bbadb35c731d96026c273a121c3746f6998975e9.
+
+
+ environments/dev/values.yaml     | 5 +----
+ environments/staging/values.yaml | 5 +----
+ 2 files changed, 2 insertions(+), 8 deletions(-)
+$ git push -u origin revert/backend-1.1
+remote:
+```
+
+PR #6 was squash-merged at 14:57:36 as **`6428311`**. Dev saw the new commit
+at once (`OutOfSync` from 14:57:52), but recovery completed only at
+15:03:51. Argo CD first lets the running sync operation finish, and that
+operation (for `bbadb35`) was still retrying with backoff. Then it synced
+`6428311`, and the 1.1 Pod was removed:
+
+```console
+14:57:52  tasktracker-dev       OutOfSync     Degraded
+```
+
+```console
+$ kubectl get pods -n dso202-dev -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,READY:.status.containerStatuses[0].ready,IMAGE:.spec.containers[0].image
+NAME                                    STATUS      READY   IMAGE
+tasktracker-backend-584654f6c8-jk6xv    Running     true    sarojsanyasi/dso202-backend:1.0
+tasktracker-db-0                        Running     true    sarojsanyasi/dso202-db:1.0
+tasktracker-frontend-598ff64f97-l42zq   Running     true    namgyelhuk708/dso202-frontend:1.1
+tasktracker-smoke-test-p58hw            Succeeded   false   busybox:1.37
+```
+
+```console
+$ argocd app get tasktracker-dev
+Name:               argocd/tasktracker-dev
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-dev
+URL:                https://localhost:8443/applications/tasktracker-dev
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           main
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/dev/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Automated (Prune)
+Sync Status:        Synced to main (6428311)
+Health Status:      Healthy
+
+GROUP  KIND         NAMESPACE   NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-dev  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx unchanged
+       ConfigMap    dso202-dev  tasktracker-config          Synced                        configmap/tasktracker-config unchanged
+       Service      dso202-dev  tasktracker-db              Synced     Healthy            service/tasktracker-db unchanged
+       Service      dso202-dev  tasktracker-backend         Synced     Healthy            service/tasktracker-backend unchanged
+       Service      dso202-dev  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend unchanged
+apps   StatefulSet  dso202-dev  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-dev  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend configured
+apps   Deployment   dso202-dev  tasktracker-frontend        Synced     Healthy            deployment.apps/tasktracker-frontend unchanged
+batch  Job          dso202-dev  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+```
+
+```console
+$ argocd app history tasktracker-dev
+SOURCE  https://github.com/NamgyelHuk708/dso202-gitops.git
+ID      DATE                           REVISION
+0       2026-11-27 22:51:02 +0600 +06  main (bc90220)
+1       2026-11-28 14:46:46 +0600 +06  main (cdb08cc)
+2       2026-11-28 15:04:00 +0600 +06  main (6428311)
+```
+
+```console
+$ kubectl get job tasktracker-smoke-test -n dso202-dev
+NAME                     STATUS     COMPLETIONS   DURATION   AGE
+tasktracker-smoke-test   Complete   1/1           5s         11s
+```
+
+```console
+$ curl -s http://localhost:30080/api/status
+{"status":"ok","db":"connected"}
+```
+
+![tasktracker-dev Healthy again, Synced to main (6428311); backend back on ReplicaSet 584654f6c8 (1.0); smoke test ran](screenshots/task7-dev-healthy-after-revert.png)
+
+The history now holds both the bad commit and its revert:
+`bbadb35` (#5) followed by `6428311` (#6).
+
+### 7B.6 Fix forward (PR #7)
+
+Branch `fix/backend-1.1-config-loader`, both values files:
+`images.backend` = `namgyelhuk708/dso202-backend:1.1` again, and
+
+```yaml
+backend:
+  extraEnv:
+    - name: CONFIG_LOADER_VERSION
+      value: "2"
+```
+
+A values change only (contract C2): `git diff main -- charts/` was empty.
+Squash-merged at 15:04:44 → **`ae71687`**.
+
+```console
+14:52:55  EVENT   NAME                                    PHASE       READY   RESTARTS   WAITING   IMAGE
+15:05:01  ADDED      tasktracker-backend-8497749955-lx7zj    Pending     <none>   <none>     <none>              namgyelhuk708/dso202-backend:1.1
+15:05:01  MODIFIED   tasktracker-backend-8497749955-lx7zj    Pending     false    0          ContainerCreating   namgyelhuk708/dso202-backend:1.1
+15:05:01  MODIFIED   tasktracker-backend-8497749955-lx7zj    Running     false    0          <none>              namgyelhuk708/dso202-backend:1.1
+15:05:23  MODIFIED   tasktracker-backend-8497749955-lx7zj    Running     true     0          <none>              namgyelhuk708/dso202-backend:1.1
+15:05:23  MODIFIED   tasktracker-backend-584654f6c8-jk6xv    Failed      false    1          <none>              sarojsanyasi/dso202-backend:1.0
+15:05:25  ADDED      tasktracker-smoke-test-8htrc            Pending     <none>   <none>     <none>              busybox:1.37
+15:05:25  MODIFIED   tasktracker-smoke-test-8htrc            Pending     false    0          ContainerCreating   busybox:1.37
+15:05:28  MODIFIED   tasktracker-smoke-test-8htrc            Running     true     0          <none>              busybox:1.37
+15:05:28  MODIFIED   tasktracker-smoke-test-8htrc            Running     false    0          <none>              busybox:1.37
+15:05:29  MODIFIED   tasktracker-smoke-test-8htrc            Succeeded   false    0          <none>              busybox:1.37
+```
+
+```console
+$ kubectl get pods -n dso202-dev -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount,IMAGE:.spec.containers[0].image
+NAME                                    STATUS      READY   RESTARTS   IMAGE
+tasktracker-backend-8497749955-lx7zj    Running     true    0          namgyelhuk708/dso202-backend:1.1
+tasktracker-db-0                        Running     true    1          sarojsanyasi/dso202-db:1.0
+tasktracker-frontend-598ff64f97-l42zq   Running     true    0          namgyelhuk708/dso202-frontend:1.1
+tasktracker-smoke-test-8htrc            Succeeded   false   0          busybox:1.37
+```
+
+```console
+$ argocd app get tasktracker-dev
+Name:               argocd/tasktracker-dev
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-dev
+URL:                https://localhost:8443/applications/tasktracker-dev
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           main
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/dev/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Automated (Prune)
+Sync Status:        Synced to main (ae71687)
+Health Status:      Healthy
+
+GROUP  KIND         NAMESPACE   NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-dev  tasktracker-config          Synced                        configmap/tasktracker-config unchanged
+       ConfigMap    dso202-dev  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx unchanged
+       Service      dso202-dev  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend unchanged
+       Service      dso202-dev  tasktracker-db              Synced     Healthy            service/tasktracker-db unchanged
+       Service      dso202-dev  tasktracker-backend         Synced     Healthy            service/tasktracker-backend unchanged
+apps   StatefulSet  dso202-dev  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-dev  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend configured
+apps   Deployment   dso202-dev  tasktracker-frontend        Synced     Healthy            deployment.apps/tasktracker-frontend unchanged
+batch  Job          dso202-dev  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+```
+
+```console
+$ argocd app history tasktracker-dev
+SOURCE  https://github.com/NamgyelHuk708/dso202-gitops.git
+ID      DATE                           REVISION
+0       2026-11-27 22:51:02 +0600 +06  main (bc90220)
+1       2026-11-28 14:46:46 +0600 +06  main (cdb08cc)
+2       2026-11-28 15:04:00 +0600 +06  main (6428311)
+3       2026-11-28 15:05:30 +0600 +06  main (ae71687)
+```
+
+```console
+$ kubectl get job -n dso202-dev
+NAME                     STATUS     COMPLETIONS   DURATION   AGE
+tasktracker-smoke-test   Complete   1/1           5s         14s
+```
+
+```console
+$ kubectl logs job/tasktracker-smoke-test -n dso202-dev | head -c 200; echo
+[{"id":1,"title":"Set up kind cluster","description":"Bring up the local cluster from Practical 1","status":"done","created_at":"2026-11-27T16:50:22.853Z"},{"id":2,"title":"Write namespace manifest","
+```
+
+```console
+$ kubectl logs -n dso202-dev deploy/tasktracker-backend
+[db] connected
+[server] listening on :8080
+```
+
+```console
+$ curl -s http://localhost:30080/api/status
+{"status":"ok","db":"connected"}
+```
+
+The new 1.1 Pod became Ready at 15:05:23 with 0 restarts. Only then was the
+old 1.0 Pod stopped, and the smoke test ran and succeeded (15:05:25–15:05:29).
+
+### 7B.7 Promotion of the fixed release: tag v1.2.0 and PR #8
+
+```console
+$ git checkout main && git pull
+ae71687 Fix forward: backend 1.1 with CONFIG_LOADER_VERSION=2 (#7)
+$ git tag -a v1.2.0 -m "Release: backend 1.1 with CONFIG_LOADER_VERSION=2"
+$ git push origin v1.2.0
+ * [new tag]         v1.2.0 -> v1.2.0
+$ git ls-remote --tags origin
+ec20e5dfbac5ebfc49d18e887bc35855f3d77140	refs/tags/v1.0.0
+c72c3681904a98e0de8614f081f32bab1643cf93	refs/tags/v1.0.0^{}
+ff561ed15af20cec43ed09d94995c3789102f32f	refs/tags/v1.1.0
+cdb08cc64fad52066f92eb6886051911eda8898f	refs/tags/v1.1.0^{}
+82deb8fdb8b4d9128453e64800be67e0f3d053ca	refs/tags/v1.2.0
+ae71687f05782b75713b7fdd7de6988872dfcdd0	refs/tags/v1.2.0^{}
+$ helm template ... -f <v1.2.0>:environments/staging/values.yaml | grep -E "dso202-backend|CONFIG_LOADER|value: \"2\""
+image: "namgyelhuk708/dso202-backend:1.1"
+- name: CONFIG_LOADER_VERSION
+value: "2"
+```
+
+Branch `promote/staging-v1.2.0`: `targetRevision` `v1.1.0` → `v1.2.0`.
+Squash-merged at 15:06:12 → `05b51fa`. The root applied it, and staging became
+`OutOfSync from v1.2.0 (ae71687)` (only the backend Deployment) without
+deploying anything. Then the manual sync:
+
+```console
+$ argocd app get tasktracker-staging   # before the sync
+Sync Status:        OutOfSync from v1.2.0 (ae71687)
+Health Status:      Healthy
+
+$ argocd app sync tasktracker-staging
+Name:               argocd/tasktracker-staging
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-staging
+URL:                https://localhost:8443/applications/tasktracker-staging
+Source:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           v1.2.0
+  Path:             charts/tasktracker
+  Helm Values:      ../../environments/staging/values.yaml
+SyncWindow:         Sync Allowed
+Sync Policy:        Manual
+Sync Status:        Synced to v1.2.0 (ae71687)
+Health Status:      Healthy
+
+Operation:          Sync
+Sync Revision:      ae71687f05782b75713b7fdd7de6988872dfcdd0
+Phase:              Succeeded
+Start:              2026-11-28 15:06:41 +0600 +06
+Finished:           2026-11-28 15:07:13 +0600 +06
+Duration:           32s
+Message:            successfully synced (no more tasks)
+
+GROUP  KIND         NAMESPACE       NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-staging  tasktracker-config          Synced                        configmap/tasktracker-config unchanged
+       ConfigMap    dso202-staging  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx unchanged
+       Service      dso202-staging  tasktracker-db              Synced     Healthy            service/tasktracker-db unchanged
+       Service      dso202-staging  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend unchanged
+       Service      dso202-staging  tasktracker-backend         Synced     Healthy            service/tasktracker-backend unchanged
+apps   StatefulSet  dso202-staging  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-staging  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend configured
+apps   Deployment   dso202-staging  tasktracker-frontend        Synced     Healthy            deployment.apps/tasktracker-frontend unchanged
+batch  Job          dso202-staging  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+```
+
+The staging port-forward on 8081 was restarted after the sync.
+
+### 7B.8 Final state
+
+```console
+$ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8081/
+200
+```
+
+```console
+$ curl -s http://localhost:8081/api/status
+{"status":"ok","db":"connected"}
+```
+
+```console
+$ curl -s http://localhost:8081/ | grep '<h1>'
+        <h1>Field&nbsp;Log&nbsp;v1.1</h1>
+```
+
+```console
+$ kubectl get pods -n dso202-staging -o custom-columns=NAME:.metadata.name,STATUS:.status.phase,READY:.status.containerStatuses[0].ready,IMAGE:.spec.containers[0].image
+NAME                                    STATUS      READY   IMAGE
+tasktracker-backend-78d86dccbf-rbclg    Running     true    namgyelhuk708/dso202-backend:1.1
+tasktracker-db-0                        Running     true    sarojsanyasi/dso202-db:1.0
+tasktracker-frontend-7fd8bf5c78-t2tks   Running     true    namgyelhuk708/dso202-frontend:1.1
+tasktracker-smoke-test-k55qw            Succeeded   false   busybox:1.37
+```
+
+```console
+$ kubectl logs job/tasktracker-smoke-test -n dso202-staging | head -c 160; echo
+[{"id":1,"title":"Set up kind cluster","description":"Bring up the local cluster from Practical 1","status":"done","created_at":"2026-11-27T16:52:00.497Z"},{"id
+```
+
+```console
+$ kubectl get applications -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+platform-dev          Synced        Healthy
+platform-staging      Synced        Healthy
+root                  Synced        Healthy
+sealed-secrets        Synced        Healthy
+tasktracker-dev       Synced        Healthy
+tasktracker-staging   Synced        Healthy
+```
+
+```console
+$ argocd app history tasktracker-dev
+SOURCE  https://github.com/NamgyelHuk708/dso202-gitops.git
+ID      DATE                           REVISION
+0       2026-11-27 22:51:02 +0600 +06  main (bc90220)
+1       2026-11-28 14:46:46 +0600 +06  main (cdb08cc)
+2       2026-11-28 15:04:00 +0600 +06  main (6428311)
+3       2026-11-28 15:05:30 +0600 +06  main (ae71687)
+```
+
+```console
+$ argocd app history tasktracker-staging
+SOURCE  https://github.com/NamgyelHuk708/dso202-gitops.git
+ID      DATE                           REVISION
+0       2026-11-27 22:52:50 +0600 +06  v1.0.0 (c72c368)
+1       2026-11-28 14:49:17 +0600 +06  v1.1.0 (cdb08cc)
+2       2026-11-28 15:07:13 +0600 +06  v1.2.0 (ae71687)
+```
+
+```console
+$ gh pr list --state all
+8	promote: staging to v1.2.0	promote/staging-v1.2.0	MERGED	2026-11-28T09:06:10Z
+7	fix: backend 1.1 with CONFIG_LOADER_VERSION=2	fix/backend-1.1-config-loader	MERGED	2026-11-28T09:04:43Z
+6	revert: backend 1.1 (bbadb35)	revert/backend-1.1	MERGED	2026-11-28T08:57:35Z
+5	release: backend 1.1	release/backend-1.1	MERGED	2026-11-28T08:53:09Z
+4	docs: Task 7 Part A evidence	docs/task7-part-a-evidence	MERGED	2026-11-28T08:50:17Z
+3	promote: staging to v1.1.0	promote/staging-v1.1.0	MERGED	2026-11-28T08:47:46Z
+2	release: frontend 1.1	release/frontend-1.1	MERGED	2026-11-28T08:46:05Z
+1	build: add release 1.1 images	build/release-1.1-images	MERGED	2026-11-28T08:34:45Z
+```
+
+```console
+$ git log --oneline --graph --decorate -n 15
+* 05b51fa (HEAD -> main, origin/main) Promote staging to v1.2.0 (backend 1.1, fixed) (#8)
+* ae71687 (tag: v1.2.0) Fix forward: backend 1.1 with CONFIG_LOADER_VERSION=2 (#7)
+* 6428311 Revert "Release backend 1.1 to dev (staging stays on v1.1.0) (#5)" (#6)
+* bbadb35 Release backend 1.1 to dev (staging stays on v1.1.0) (#5)
+* 234e74c Record Task 7 Part A evidence: frontend 1.1 through dev, tag and staging gate (#4)
+* dbec60f Promote staging to v1.1.0 (frontend 1.1) (#3)
+* cdb08cc (tag: v1.1.0) Release frontend 1.1 to dev (staging stays on v1.0.0) (#2)
+* c99df98 build: add release 1.1 images
+* db75c20 Draft written answer Q4 for student review
+* d28e56f Record Task 6 evidence: reviewer permissions, logs rule, Pod visibility
+* b25d078 Let the dso202 project show ReplicaSets and Pods
+* 67cdd30 Grant the reviewer account read access to logs in dso202
+* 2c825b0 Draft written answer Q3 for student review
+* e999bf0 Record Task 5 evidence: wave order, smoke test, CRUD, staging sync
+* bc90220 Deliver the Task Tracker to staging, pinned to v1.0.0 with manual sync
+```
+
+**Staging never ran the faulty backend.** `argocd app history
+tasktracker-staging` lists only `v1.0.0 (c72c368)`, `v1.1.0 (cdb08cc)` and
+`v1.2.0 (ae71687)`. Neither `bbadb35` nor `6428311` appears in it (`grep -c`
+→ 0), and no tag points at either commit.
