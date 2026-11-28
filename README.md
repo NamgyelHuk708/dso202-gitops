@@ -223,9 +223,67 @@ stays in `ErrImageNeverPull`, and after `progressDeadlineSeconds: 120`
 Application then becomes `Synced` + `Degraded`, and the PostSync smoke test
 does not run. Task 7's faulty backend release is this situation.
 
-### Q4 (Task 6)
+### Q4 — Argo CD RBAC versus Kubernetes RBAC, and SSO (Task 6)
 
-_TODO (student)_
+<!-- DRAFT: student to review -->
+
+**Argo CD RBAC** decides what a user of Argo CD may do through Argo CD's API,
+UI and CLI. Its subjects are Argo CD accounts (`admin`, `reviewer`) or SSO
+users and groups. Its objects are Argo CD resources (`applications`,
+`projects`, `logs`, `exec`, `repositories`, `clusters`, ...) scoped by
+project and application, for example `dso202/*`. Its actions include `get`,
+`sync`, `create`, `delete` and `override`. It is enforced by `argocd-server`
+and configured in two ConfigMaps in the `argocd` namespace:
+
+- `argocd-cm`: which local accounts exist and what they may do
+  (`accounts.reviewer: login`, `bootstrap/argocd/argocd-cm-patch.yaml`);
+- `argocd-rbac-cm`: the policy (`policy.default: ""` and `policy.csv`, in
+  `bootstrap/argocd/argocd-rbac-cm-patch.yaml`).
+
+Both are part of the hand-applied bootstrap layer. That is why enabling the
+logs rule needed `kubectl apply -k bootstrap/argocd`: `can-i get logs` was
+still `no` 75 s after the push and `yes` after the re-apply (evidence 6.4).
+
+**Kubernetes RBAC** (Assignment 2) decides what an identity of the Kubernetes
+API server may do: a user, group or ServiceAccount acting on API objects
+(`pods`, `deployments`, `secrets`, ...) with verbs (`get`, `list`, `create`,
+...), through kubectl or a controller. It is enforced by `kube-apiserver` and
+configured with Role/ClusterRole and RoleBinding/ClusterRoleBinding objects.
+In this repo that is `platform/<env>/rbac.yaml`: the ServiceAccount
+`readonly-viewer` may get, list and watch Pods, Services, ConfigMaps, PVCs,
+Deployments and ReplicaSets in its own namespace, and since Task 1 not
+Secrets.
+
+**The two are separate.** `reviewer` has no Kubernetes identity at all: it
+cannot run kubectl against the cluster, and `readonly-viewer` cannot sign in
+to Argo CD. When `admin` syncs, the changes are made by the
+`argocd-application-controller` ServiceAccount, whose ClusterRole allows
+almost everything. Argo CD RBAC is therefore the only thing standing between
+an Argo CD user and those cluster-wide rights. Evidence 6.3 shows Argo CD
+RBAC alone refusing `reviewer`: `can-i sync` is `no`, `app sync` and
+`proj get platform` return `PermissionDenied`, and `app list` shows only the
+two `dso202` Applications. A third layer, the AppProject, limits what an
+Application may deploy, and (evidence 6.5) also what Argo CD shows. The
+`dso202` whitelist hid every Pod, even from admin, until ReplicaSet and Pod
+were added.
+
+**With SSO.** The identity provider (connected through Dex or directly
+through OIDC) would authenticate users, and its groups claim would say who
+they are. `policy.csv` would then grant rights to roles and bind IdP groups
+to them, in place of the local account:
+
+```csv
+p, role:dso202-reviewer, applications, get, dso202/*, allow
+p, role:dso202-reviewer, projects,     get, dso202,   allow
+p, role:dso202-reviewer, logs,         get, dso202/*, allow
+g, <org>:dso202-reviewers, role:dso202-reviewer
+```
+
+`argocd-rbac-cm` would also set `scopes: '[groups]'` so the groups claim is
+used, and `policy.default: ""` would stay, so unknown users still see
+nothing. `accounts.reviewer` and its password would be removed from
+`argocd-cm`. Adding or removing a reviewer would then be a group-membership
+change in the IdP, not an edit to a ConfigMap and a re-apply.
 
 ### Q5 (Task 7)
 
