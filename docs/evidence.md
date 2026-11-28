@@ -2765,3 +2765,11 @@ $ curl -s -o /dev/null -w "%{http_code}" http://localhost:8081/   # after restar
 ```
 
 The 8081 port-forward was restarted after the sync.
+
+### Drill 3 — Removing a file prunes the object
+
+**Prediction (committed before the drill):** About a minute after
+`platform/dev/prune-drill.yaml` is pushed, `platform-dev` will create the
+ConfigMap `prune-drill` in `dso202-dev`; about a minute after the file is
+removed with `git rm` and pushed, `platform-dev` (which has `prune: true`) will
+delete the ConfigMap from the cluster.
