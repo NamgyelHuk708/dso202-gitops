@@ -440,6 +440,53 @@ promoted to staging as `v1.2.0`, and staging's history never contains
   new tip of `main`, so a revert commit restores the old state just as well,
   without destroying the evidence.
 
-### Q6 (Task 9, two parts)
+### Q6 — One repository, and what is not under GitOps (Task 9)
 
-_TODO (student)_
+<!-- DRAFT: student to review -->
+
+**(a) Chart and environment configuration in one repository.**
+
+Advantages for this project:
+
+1. *One commit and one tag describe a complete, consistent release.* A tag
+   such as `v1.2.0` (`ae71687`) pins the chart templates and
+   `environments/staging/values.yaml` together, so staging can never pick up
+   values written for a different chart version. Each Task 7 release, the
+   revert and the fix-forward was a single PR (#2, #5, #6, #7) that changed
+   images, values and, if needed, templates at once.
+2. *One place to secure, review and rebuild from.* Every AppProject has a
+   single `sourceRepos` entry, there is one set of credentials and one
+   history to audit, and Task 9 rebuilt everything from one
+   `git clone`. For one person and one application, a second repository
+   would add coordination without adding safety.
+
+Disadvantages for this project:
+
+1. *Unrelated commits wake up every Application.* `tasktracker-dev` and the
+   platform Applications follow `main`, so every documentation or evidence
+   commit (for example PR #4 or the Task 8 prediction commits) is a new
+   revision they must fetch and compare. Tags such as `v1.2.0` also carry
+   whatever docs and drill state happened to be on `main`. With the
+   configuration in its own repository, only configuration changes would
+   move the environments.
+2. *Write access cannot be split.* Anyone who can merge a chart change can
+   also change `argocd/applications/tasktracker-staging.yaml`, the AppProject
+   whitelist or the platform layer. The promotion gate and the guardrails
+   rest only on PR review, not on separate permissions. The best-practices
+   guidance also points out that a configuration change (such as replicas)
+   in a shared repository triggers application CI it has nothing to do
+   with, and the history mixes the two kinds of change.
+
+**(b) What is not under GitOps control after the rebuild, and how
+production teams usually handle each:**
+
+| Not under GitOps | Here | Usual production practice |
+|---|---|---|
+| Bootstrap layer: Argo CD itself and its `argocd-cm` / `argocd-rbac-cm` patches | `kubectl apply -k bootstrap/argocd` by hand. A change (Task 6 logs rule) needs a re-apply. | Argo CD manages its own installation through an Application ("self-managed Argo CD"), after a one-off install by the cluster-provisioning pipeline (Terraform or Helm). |
+| The root Application and the `platform` AppProject | `kubectl apply -f bootstrap/root` by hand | Created by the same cluster-provisioning automation, or from a central management cluster (for example an ApplicationSet), so a new cluster joins without manual steps. |
+| The sealing key | Backed up by hand to `../dso202-keys/` and restored before the controller starts | Kept encrypted in a secrets manager or vault and restored by the provisioning pipeline, or avoided altogether by using External Secrets or SOPS with a cloud KMS. |
+| Database contents | Lost in the rebuild | Scheduled backups with point-in-time recovery (`pg_dump`/WAL archiving, Velero for volumes, or a managed database service), restored as a separate, tested procedure. |
+| Container images inside the node | `kind load docker-image` by hand, because of `imagePullPolicy: Never` (evidence 9.3) | Images are pulled from a registry (a private registry or pull-through mirror with pull credentials) by the cluster itself, so a new node needs nothing loaded by hand. |
+| Argo CD credentials: the new random admin password and the `reviewer` password (lost in the rebuild, evidence 9.10) | Read or set by hand after install | Local accounts are disabled and users sign in through SSO, with group-based RBAC in `policy.csv` (Q4), so there are no passwords to restore. |
+| The cluster itself and access to it (kind, port-forwards 8443/8081) | Created and started by hand | Clusters are provisioned as code (Terraform, Cluster API), and UIs are reached through an ingress or load balancer with TLS, not port-forwards. |
+
