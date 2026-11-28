@@ -56,3 +56,11 @@ spec:
       kind: ConfigMap
     - group: batch
       kind: Job
+    # Not rendered by the chart; listed so Argo CD shows them. Argo CD also
+    # filters the resource tree through this whitelist, so without these two
+    # the ReplicaSets and Pods that the Deployment, StatefulSet and Job
+    # controllers create are hidden, and no user can open Pod logs (Task 6).
+    - group: apps
+      kind: ReplicaSet
+    - group: ""
+      kind: Pod
