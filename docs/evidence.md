@@ -1411,3 +1411,136 @@ Username: admin
 ```
 
 Written answer Q4 is in README.md (draft).
+
+
+## Task 7 preparation
+
+Recorded 2026-11-28. The tutor-issued 1.1 images were not published (Task 5,
+section 5.0), so the 1.1 release images were built from the 1.0 images, on
+the branch `build/release-1.1-images`, merged by pull request. See the
+README section "Release images".
+
+### P.1 Inputs
+
+```console
+$ docker-credential-desktop list   # Docker Hub entry only (no secrets)
+https://index.docker.io/v1/ -> namgyelhuk708
+$ docker image inspect sarojsanyasi/dso202-backend:1.0   # summarised
+Entrypoint=["docker-entrypoint.sh"] Cmd=["node","src/server.js"] User="app" WorkingDir="/app" Arch=arm64
+$ docker image inspect sarojsanyasi/dso202-frontend:1.0   # summarised
+Entrypoint=["/docker-entrypoint.sh"] Cmd=null User="nginx" WorkingDir="/" Arch=arm64
+$ grep -rn '<h1' /usr/share/nginx/html/   # copied out of the 1.0 frontend image
+index.html:23:        <h1>Field&nbsp;Log</h1>
+$ grep -n -E "command:|args:" charts/tasktracker/templates/*-deployment.yaml
+(none: the chart does not override the image's ENTRYPOINT/CMD)
+```
+
+Base images are pinned by digest in the Dockerfiles:
+`sarojsanyasi/dso202-frontend@sha256:4edca4c0348606995a1421638711396eff68740cb55700d4ca5bbe38431d825f`,
+`sarojsanyasi/dso202-backend@sha256:1fe3f34c8c2dacc9b97312eab10b67e5c44cd42370c0316cec49ee0aef136df4`.
+
+### P.2 Build (linux/arm64)
+
+```console
+$ docker buildx build --platform linux/arm64 --load -t namgyelhuk708/dso202-frontend:1.1 release-images/frontend-1.1
+#2 DONE 0.0s
+#3 [internal] load .dockerignore
+#3 DONE 0.1s
+#4 [1/2] FROM docker.io/sarojsanyasi/dso202-frontend:1.0@sha256:4edca4c0348606995a1421638711396eff68740cb55700d4ca5bbe38431d825f
+#4 DONE 1.0s
+#5 [2/2] RUN f=/usr/share/nginx/html/index.html  && grep -q '<h1>Field&nbsp;Log</h1>' "$f"  && sed -i 's#<h1>Field&nbsp;Log</h1>#<h1>Field\&nbsp;Log\&nbsp;v1.1</h1>#' "$f"  && chown nginx:nginx "$f"  && grep -q '<h1>Field&nbsp;Log&nbsp;v1.1</h1>' "$f"
+#5 DONE 0.5s
+#6 exporting to image
+#6 exporting layers 0.1s done
+#6 writing image sha256:4a28d44e7ecf82a2912440fcf0b83621829270ecf1792f54631a2bcf1859a1f6 0.0s done
+#6 naming to docker.io/namgyelhuk708/dso202-frontend:1.1 0.0s done
+#6 DONE 0.2s
+rc=0
+$ docker buildx build --platform linux/arm64 --load -t namgyelhuk708/dso202-backend:1.1 release-images/backend-1.1
+#5 [1/2] FROM docker.io/sarojsanyasi/dso202-backend:1.0@sha256:1fe3f34c8c2dacc9b97312eab10b67e5c44cd42370c0316cec49ee0aef136df4
+#4 [internal] load build context
+#4 DONE 0.3s
+#5 [1/2] FROM docker.io/sarojsanyasi/dso202-backend:1.0@sha256:1fe3f34c8c2dacc9b97312eab10b67e5c44cd42370c0316cec49ee0aef136df4
+#5 DONE 0.7s
+#6 [2/2] COPY --chmod=0755 config-loader-check.sh /usr/local/bin/config-loader-check.sh
+#6 DONE 0.2s
+#7 exporting to image
+#7 exporting layers 0.1s done
+#7 writing image sha256:80d5ff269f9b996d5e8308092abc8a7c67170d42c6d0d94099419db165d9bc68 done
+#7 naming to docker.io/namgyelhuk708/dso202-backend:1.1 0.0s done
+#7 DONE 0.2s
+rc=0
+$ docker image inspect namgyelhuk708/dso202-frontend:1.1 namgyelhuk708/dso202-backend:1.1   # summarised
+namgyelhuk708/dso202-frontend:1.1  linux/arm64  user="nginx" entrypoint=["/docker-entrypoint.sh"] cmd=null
+namgyelhuk708/dso202-backend:1.1  linux/arm64  user="app" entrypoint=["config-loader-check.sh"] cmd=["node","src/server.js"]
+```
+
+### P.3 Local tests (Docker only, no cluster change)
+
+Backend 1.1 without the variable, with a wrong value, and with
+`CONFIG_LOADER_VERSION=2`. With `2` the application starts; it only waits for
+a database, which this local test does not provide. PID 1 is the original
+`node src/server.js` as user `app`, so the wrapper hands over with `exec`.
+
+```console
+$ docker run --rm --platform linux/arm64 namgyelhuk708/dso202-backend:1.1
+[config] FATAL: backend 1.1 requires environment variable CONFIG_LOADER_VERSION=2 (got: '<unset>'); refusing to start
+(exit code 1)
+
+$ docker run --rm --platform linux/arm64 -e CONFIG_LOADER_VERSION=1 namgyelhuk708/dso202-backend:1.1
+[config] FATAL: backend 1.1 requires environment variable CONFIG_LOADER_VERSION=2 (got: '1'); refusing to start
+(exit code 1)
+
+$ docker run -d --name be11-test --platform linux/arm64 -e CONFIG_LOADER_VERSION=2 namgyelhuk708/dso202-backend:1.1
+$ docker ps --filter name=be11-test --format "{{.Names}}  {{.Status}}"
+be11-test  Up 8 seconds
+$ docker top be11-test -o user,args
+Error response from daemon: Couldn't find PID field in ps output
+$ docker logs be11-test
+[db] not reachable yet (ECONNREFUSED), retrying in 2000ms
+[db] not reachable yet (ECONNREFUSED), retrying in 2000ms
+[db] not reachable yet (ECONNREFUSED), retrying in 2000ms
+$ docker exec be11-test sh -c 'id; pwd; tr "\\0" " " < /proc/1/cmdline'
+uid=100(app) gid=101(app) groups=101(app)
+/app
+/usr/bin/qemu-aarch64 /usr/local/bin/node node src/server.js
+```
+
+Frontend 1.1 and 1.0 served side by side. The whole page differs in exactly
+one line, the header:
+
+```console
+$ docker run -d -p 127.0.0.1:18080:8080 namgyelhuk708/dso202-frontend:1.1   # and 1.0 on 18081
+$ curl -s http://127.0.0.1:18080/ | grep "<h1>"     # 1.1
+        <h1>Field&nbsp;Log&nbsp;v1.1</h1>
+$ curl -s http://127.0.0.1:18081/ | grep "<h1>"     # 1.0
+        <h1>Field&nbsp;Log</h1>
+$ diff <(curl -s http://127.0.0.1:18081/) <(curl -s http://127.0.0.1:18080/)   # whole page, 1.0 vs 1.1
+23c23
+<         <h1>Field&nbsp;Log</h1>
+---
+>         <h1>Field&nbsp;Log&nbsp;v1.1</h1>
+$ docker exec fe11-test ls -l /usr/share/nginx/html/index.html
+-rw-r--r--    1 nginx    nginx         2649 Nov 28 08:31 /usr/share/nginx/html/index.html
+```
+
+### P.4 Push and side-load
+
+```console
+$ docker push namgyelhuk708/dso202-frontend:1.1
+b2848c02ac6f: Mounted from sarojsanyasi/dso202-frontend
+1.1: digest: sha256:47eacdcf6eaf1d96b68f1509cee5d6fd9e114b478c04233e4b11b8ddd3c7a4e9 size: 3238
+$ docker push namgyelhuk708/dso202-backend:1.1
+113c868d88ad: Mounted from sarojsanyasi/dso202-backend
+1.1: digest: sha256:b4b26ee940e77a10406326fcaddd95ffd3d7f93a22ec75fd6ba754397a7ca4e8 size: 2403
+$ kind load docker-image namgyelhuk708/dso202-frontend:1.1 --name dso202-gitops
+Image: "namgyelhuk708/dso202-frontend:1.1" with ID "sha256:4a28d44e7ecf82a2912440fcf0b83621829270ecf1792f54631a2bcf1859a1f6" not yet present on node "dso202-gitops-control-plane", loading...
+$ kind load docker-image namgyelhuk708/dso202-backend:1.1 --name dso202-gitops
+Image: "namgyelhuk708/dso202-backend:1.1" with ID "sha256:80d5ff269f9b996d5e8308092abc8a7c67170d42c6d0d94099419db165d9bc68" not yet present on node "dso202-gitops-control-plane", loading...
+$ docker exec dso202-gitops-control-plane crictl images | grep dso202
+docker.io/namgyelhuk708/dso202-backend          1.1                  80d5ff269f9b9       167MB
+docker.io/namgyelhuk708/dso202-frontend         1.1                  4a28d44e7ecf8       81MB
+docker.io/sarojsanyasi/dso202-backend           1.0                  f0dc44e65e5a2       167MB
+docker.io/sarojsanyasi/dso202-db                1.0                  5c64c4cb287f5       294MB
+docker.io/sarojsanyasi/dso202-frontend          1.0                  a66ea22384e99       81MB
+```

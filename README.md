@@ -25,7 +25,7 @@ Repository: https://github.com/NamgyelHuk708/dso202-gitops.git
 | Sealed Secrets controller | 0.40.0 |
 | `kubeseal` CLI | v0.40.0 |
 | kind node image | `kindest/node:v1.36.1` (pinned by digest in `cluster/kind-cluster.yaml`) |
-| Task Tracker images | `sarojsanyasi/dso202-{frontend,backend,db}:1.0`; release `1.1` (frontend, backend) |
+| Task Tracker images | `sarojsanyasi/dso202-{frontend,backend,db}:1.0`; release `1.1`: `namgyelhuk708/dso202-{frontend,backend}:1.1` (see [Release images](#release-images)) |
 
 ## Layout
 
@@ -37,11 +37,36 @@ Repository: https://github.com/NamgyelHuk708/dso202-gitops.git
 | `platform/<env>/` | namespace, quota, limits, RBAC and sealed credentials per environment |
 | `charts/tasktracker/` | the Task Tracker Helm chart, identical in every environment |
 | `environments/<env>/values.yaml` | the only per-environment differences |
+| `release-images/` | Dockerfiles of the self-built 1.1 release images (see Release images) |
 | `docs/evidence.md` | command output for every task |
 
 ## Local port note
 
 The Argo CD UI and API are reached with `kubectl port-forward svc/argocd-server -n argocd 8443:443` (https://localhost:8443) instead of the brief's 8080, because host port 8080 is taken by a Jenkins service on this machine.
+
+## Release images
+
+The tutor-issued 1.1 tags (`sarojsanyasi/dso202-frontend:1.1`,
+`sarojsanyasi/dso202-backend:1.1`) were not available: Docker Hub lists only
+`1.0` for all three repositories (`docs/evidence.md`, Task 5, section 5.0).
+So I built the 1.1 release images myself, on top of the tutor's 1.0 images,
+and published them as **`namgyelhuk708/dso202-frontend:1.1`** and
+**`namgyelhuk708/dso202-backend:1.1`** (linux/arm64, like 1.0). The database
+stays at `sarojsanyasi/dso202-db:1.0`.
+
+| Image | Built from | Change from 1.0 | Dockerfile |
+|---|---|---|---|
+| `namgyelhuk708/dso202-frontend:1.1` | `sarojsanyasi/dso202-frontend:1.0` (pinned by digest) | The page header reads `Field Log v1.1`, so a browser shows which release runs. Nothing else. | `release-images/frontend-1.1/` |
+| `namgyelhuk708/dso202-backend:1.1` | `sarojsanyasi/dso202-backend:1.0` (pinned by digest) | Release note: *"internal refactoring of configuration loading; API unchanged"*. An entrypoint wrapper refuses to start unless `CONFIG_LOADER_VERSION=2`, logging one line that names the variable and value; otherwise it runs the 1.0 command unchanged. The application code is not modified. | `release-images/backend-1.1/` |
+
+The backend failure is **designed** to match the release note: deployed
+without the new setting, backend 1.1 exits at start-up. In Task 7 that
+failure is observed, diagnosed from the log line, reverted through Git, and
+fixed forward by supplying `CONFIG_LOADER_VERSION=2` as a value
+(`backend.extraEnv`, contract C2). Because the images live in a different
+repository, a 1.1 release changes **both** `images.<tier>.repository` and
+`images.<tier>.tag` in `environments/<env>/values.yaml`. Build, push and test
+output: `docs/evidence.md`, "Task 7 preparation".
 
 ## Build from an empty machine
 
