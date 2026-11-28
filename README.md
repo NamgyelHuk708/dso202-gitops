@@ -310,9 +310,54 @@ nothing. `accounts.reviewer` and its password would be removed from
 `argocd-cm`. Adding or removing a reviewer would then be a group-membership
 change in the IdP, not an edit to a ConfigMap and a re-apply.
 
-### Q5 (Task 7)
+### Q5 — Rollback, revert, and keeping history (Task 7)
 
-_TODO (student)_
+<!-- DRAFT: student to review -->
+
+**Why `argocd app rollback` is refused.** `tasktracker-dev` has automated
+sync with `selfHeal: true`, and Argo CD refuses with (evidence 7B.4):
+
+```console
+$ argocd app rollback tasktracker-dev
+{"level":"fatal","msg":"rpc error: code = FailedPrecondition desc = rollback cannot be initiated when auto-sync is enabled", ...}
+```
+
+A rollback re-deploys an older revision from the app's history, but Git
+would still say `main` = `bbadb35` (backend 1.1). With automated sync, Argo
+CD would see the cluster differing from Git and immediately sync `bbadb35`
+again, so the rollback would fight the source of truth and lose. Argo CD
+therefore allows rollback only when automated sync is off. Here `bbadb35`
+was not even in the history (`argocd app history` showed only `bc90220` and
+`cdb08cc`), because its sync never succeeded.
+
+**The GitOps equivalent** is a commit that restores the previous desired
+state: `git revert bbadb35` on a branch, reviewed and merged as PR #6
+(`6428311`). Argo CD then deployed it like any other change: dev went back
+to `sarojsanyasi/dso202-backend:1.0`, became Healthy, and the smoke test
+passed (evidence 7B.5). The real fix then went forward as another commit, PR #7
+(`ae71687`, `CONFIG_LOADER_VERSION=2` via `backend.extraEnv`). That was
+promoted to staging as `v1.2.0`, and staging's history never contains
+`bbadb35` (evidence 7B.8).
+
+**Why revert rather than delete the bad commit.**
+
+- *The history stays complete and true.* `git log --graph` shows the release
+  (#5), its revert (#6) and the fix (#7) in order, with author, time and
+  review. This is principle 2 (versioned and immutable): the record shows
+  what was actually deployed, including the mistake.
+- *Nothing that refers to the history breaks.* Removing `bbadb35` means
+  `git reset` and a force-push to the shared `main`. That rewrites every later
+  commit, breaks other clones and open branches, invalidates the SHAs
+  recorded in `argocd app history`, the PR pages and `docs/evidence.md`, and
+  can move what a tag means. Force-pushing `main` is normally blocked by
+  branch protection for exactly this reason.
+- *The revert is itself a reviewed change.* It went through a PR, so the
+  recovery left the same audit trail as the release.
+- *It is reversible.* A revert can be reverted, or followed by a fix, as PR
+  #7 did. A deleted commit has to be rewritten by hand.
+- *Deleting would not undo the deployment anyway.* The cluster follows the
+  new tip of `main`, so a revert commit restores the old state just as well,
+  without destroying the evidence.
 
 ### Q6 (Task 9, two parts)
 
