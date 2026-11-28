@@ -3702,3 +3702,168 @@ last-applied-configuration annotation, a second copy of the same key.
 - The admin password (a new random one) and every CLI session.
 
 Written answer Q6 is in README.md (draft).
+
+
+## Task 10 (bonus)
+
+Recorded 2026-11-28. `tasktracker-dev` converted to a two-source
+Application, committed and pushed to `main` as `8a1c060`. The root
+applied the new spec.
+
+### 10.1 The changed Application file
+
+```diff
+diff --git a/argocd/applications/tasktracker-dev.yaml b/argocd/applications/tasktracker-dev.yaml
+index c0a2f82..a256a07 100644
+--- a/argocd/applications/tasktracker-dev.yaml
++++ b/argocd/applications/tasktracker-dev.yaml
+@@ -5,6 +5,10 @@
+ #               4.3.3 (health checks); Unit III 3.2 (Helm)
+ # Purpose     : Deploys the Task Tracker Helm chart to the dev environment.
+ #               Dev follows the tip of main and heals itself automatically.
++# Task 10     : Two sources (Unit IV 4.3.1, multi-source Applications): the
++#               chart is one source, the values file is read from a second,
++#               referenced source. Both point at main in this repository, so
++#               the rendered manifests are identical to the single-source form.
+ # =============================================================================
+ apiVersion: argoproj.io/v1alpha1
+ kind: Application
+@@ -22,19 +26,27 @@ metadata:
+ spec:
+   project: dso202
+ 
+-  source:
+-    repoURL: https://github.com/NamgyelHuk708/dso202-gitops.git
+-    # Dev tracks a moving reference: every merge to main is deployed.
+-    targetRevision: main
+-    path: charts/tasktracker
+-    helm:
+-      # Fixed release name, so that object names are identical in every
+-      # environment; the namespace is what distinguishes them.
+-      releaseName: tasktracker
+-      # Paths are relative to the chart directory (charts/tasktracker), so two
+-      # levels up reaches the repository root.
+-      valueFiles:
+-        - ../../environments/dev/values.yaml
++  # 'sources' replaces 'source'; the two may not appear together.
++  sources:
++    # Source 1: the chart.
++    - repoURL: https://github.com/NamgyelHuk708/dso202-gitops.git
++      # Dev tracks a moving reference: every merge to main is deployed.
++      targetRevision: main
++      path: charts/tasktracker
++      helm:
++        # Fixed release name, so that object names are identical in every
++        # environment; the namespace is what distinguishes them.
++        releaseName: tasktracker
++        # $values is the root of the source with 'ref: values' below, so this
++        # path is relative to the repository root (no more ../../).
++        valueFiles:
++          - $values/environments/dev/values.yaml
++    # Source 2: only a reference for $values. It has no path, so it renders
++    # nothing itself. Its revision could differ from the chart's, e.g. a
++    # chart pinned to a tag with values following a branch.
++    - repoURL: https://github.com/NamgyelHuk708/dso202-gitops.git
++      targetRevision: main
++      ref: values
+ 
+   destination:
+     server: https://kubernetes.default.svc
+```
+
+`sources` replaces `source`. The second source has no `path`; it exists only
+so it can be referred to as `$values`, which is the root of that source. The
+values path is therefore relative to the repository root
+(`$values/environments/dev/values.yaml`), not to the chart directory
+(`../../environments/dev/values.yaml`).
+
+### 10.2 Result
+
+```console
+$ argocd app get tasktracker-dev
+Name:               argocd/tasktracker-dev
+Project:            dso202
+Server:             https://kubernetes.default.svc
+Namespace:          dso202-dev
+URL:                https://localhost:8443/applications/tasktracker-dev
+Sources:
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           main
+  Path:             charts/tasktracker
+  Helm Values:      $values/environments/dev/values.yaml
+- Repo:             https://github.com/NamgyelHuk708/dso202-gitops.git
+  Target:           main
+  Ref:              values
+SyncWindow:         Sync Allowed
+Sync Policy:        Automated (Prune)
+Sync Status:        Synced to main
+Health Status:      Healthy
+
+GROUP  KIND         NAMESPACE   NAME                        STATUS     HEALTH   HOOK      MESSAGE
+       ConfigMap    dso202-dev  tasktracker-config          Synced                        configmap/tasktracker-config created
+       ConfigMap    dso202-dev  tasktracker-frontend-nginx  Synced                        configmap/tasktracker-frontend-nginx created
+       Service      dso202-dev  tasktracker-backend         Synced     Healthy            service/tasktracker-backend created
+       Service      dso202-dev  tasktracker-db              Synced     Healthy            service/tasktracker-db created
+       Service      dso202-dev  tasktracker-frontend        Synced     Healthy            service/tasktracker-frontend created
+apps   StatefulSet  dso202-dev  tasktracker-db              Synced     Healthy            partitioned roll out complete: 1 new pods have been updated...
+apps   Deployment   dso202-dev  tasktracker-backend         Synced     Healthy            deployment.apps/tasktracker-backend created
+apps   Deployment   dso202-dev  tasktracker-frontend        Synced     Healthy            deployment.apps/tasktracker-frontend created
+batch  Job          dso202-dev  tasktracker-smoke-test      Succeeded  Synced   PostSync  Reached expected number of succeeded pods
+```
+
+```console
+$ kubectl get application tasktracker-dev -n argocd -o jsonpath='{.status.sourceTypes}  revisions={.status.sync.revisions}{"\n"}'
+["Helm",""]  revisions=["8a1c060d8aafe6eaa5ca88ad0fa8354922c08169","8a1c060d8aafe6eaa5ca88ad0fa8354922c08169"]
+```
+
+```console
+$ argocd app manifests tasktracker-dev --source live | grep -c '^kind:'
+8
+```
+
+```console
+$ kubectl get applications -n argocd
+NAME                  SYNC STATUS   HEALTH STATUS
+platform-dev          Synced        Healthy
+platform-staging      Synced        Healthy
+root                  Synced        Healthy
+sealed-secrets        Synced        Healthy
+tasktracker-dev       Synced        Healthy
+tasktracker-staging   Synced        Healthy
+```
+
+```console
+$ curl -s http://localhost:30080/api/status
+{"status":"ok","db":"connected"}
+```
+
+`argocd app get` lists two **Sources**: the chart, with
+`Helm Values: $values/...`, and the `Ref: values` source. The Application is
+**Synced** and **Healthy**, and Argo CD compares one revision per source
+(both `8a1c060`). Both sources point at `main` of the same repository, so the
+rendered manifests are exactly the same as before. No resource changed and
+no new sync was needed: the last sync shown is still the one from the Task 9
+rebuild. `tasktracker-staging` is untouched (single source, tag `v1.2.0`).
+
+![tasktracker-dev after the change: Healthy, Synced to main "and (1) more", i.e. two sources](screenshots/task10-dev-two-sources.png)
+
+### 10.3 When separating the sources is useful
+
+Separating the chart from the values pays off when the two change at
+different speeds or are owned by different people. A typical case is a
+platform team that publishes a vetted chart, often from its own repository or
+Helm registry and pinned to a release tag, while each application team keeps
+its environment values in a configuration repository it controls and changes
+daily. With two sources, staging and production can pin the chart to a known
+version (for example `targetRevision: v1.2.0` on the chart source) while their
+values follow a branch. Raising a replica count or adding an `extraEnv` entry
+is then a one-line change to the values repository: it needs no new chart
+release, cannot accidentally pull in unreviewed template changes, and fits
+the Argo CD guidance to keep configuration apart from application source. It
+also lets one chart serve many environments or tenants without copying it,
+and access can be split: only the platform team can change templates, while
+application teams can change values. In this single-repository assignment
+both sources point at `main`, so nothing changes in practice. The structure
+is ready for that split, though: moving `environments/` to another
+repository, or pinning the chart to a tag, is a change to one field of one
+source.
